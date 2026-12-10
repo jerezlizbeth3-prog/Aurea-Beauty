@@ -1,6 +1,6 @@
-/* =========================================================
+﻿/* =========================================================
    Panel Administrativo - Aurae Beauty
-   Lógica de sesión (Supabase Auth) + CRUD de productos.
+   LÃ³gica de sesiÃ³n (Supabase Auth) + CRUD de productos.
    Regla de negocio: nunca se ejecuta DELETE. "Eliminar"
    un producto significa poner activo = false.
    ========================================================= */
@@ -25,6 +25,16 @@ const state = {
   orderLoadingOnce: false,
   openOrderId: null,
   orderDetails: {},
+  orderComprobantes: {},
+  orderTab: "detalle",
+  comprobanteFormOrderId: null,
+  comprobanteMode: null,
+  comprobanteGallery: [],
+  comprobanteGalleryIndex: 0,
+  comprobanteSignedUrls: [],
+  paymentImages: [],
+  paymentSaving: false,
+  backup: { desde: "", hasta: "", summary: null, loading: false, downloading: false },
   resenas: [],
   reviewFilter: "todas",
   reviewLoading: false,
@@ -68,11 +78,22 @@ const ESTADOS_ENVIO = [
   { value: "entregado", label: "Entregado" }
 ];
 
+const COMPROBANTE_BUCKET = "comprobantes";
+const COMPROBANTE_MAX_BYTES = 5 * 1024 * 1024;
+const COMPROBANTE_MAX_WIDTH = 1600;
+const COMPROBANTE_QUALITY = 0.8;
+const COMPROBANTE_MAX_IMAGES = 10;
+const COMPROBANTE_METODOS = [
+  { value: "transferencia", label: "Transferencia" },
+  { value: "efectivo_contra_entrega", label: "Efectivo contra entrega" },
+  { value: "efectivo_tienda", label: "Efectivo en tienda" }
+];
+
 /* ---------- utilidades ---------- */
 
 function getSupabase() {
   if (!window.supabaseClient) {
-    throw new Error("No se pudo cargar la conexión con Supabase (js/supabaseClient.js).");
+    throw new Error("No se pudo cargar la conexiÃ³n con Supabase (js/supabaseClient.js).");
   }
   return window.supabaseClient;
 }
@@ -146,7 +167,7 @@ function supabaseErrorMessage(error, fallback) {
 
 function translateError(error, contexto) {
   if (!error) {
-    return (contexto || "Ocurrió un error inesperado.") +
+    return (contexto || "OcurriÃ³ un error inesperado.") +
       " Vuelve a intentarlo en unos segundos.";
   }
 
@@ -154,23 +175,23 @@ function translateError(error, contexto) {
   const msg = error.message || "";
 
   if (code === "42501" || /row-level security|policy/i.test(msg)) {
-    return "Permisos insuficientes (RLS). Tu usuario no tiene permiso para esta operación. " +
+    return "Permisos insuficientes (RLS). Tu usuario no tiene permiso para esta operaciÃ³n. " +
       "Ejecuta el script sql/rls_admin.sql en el editor SQL de Supabase.";
   }
   if (code === "PGRST116" || /no rows returned/i.test(msg)) {
-    return "No se encontró el registro. Puede que ya haya sido modificado por otra sesión.";
+    return "No se encontrÃ³ el registro. Puede que ya haya sido modificado por otra sesiÃ³n.";
   }
   if (code === "23505" || /duplicate key|unique/i.test(msg)) {
     return "Ya existe un registro con esa referencia. Usa una referencia distinta.";
   }
   if (code === "23503" || /foreign key/i.test(msg)) {
-    return "No se puede guardar: hay datos relacionados que no permiten esta operación.";
+    return "No se puede guardar: hay datos relacionados que no permiten esta operaciÃ³n.";
   }
   if (/fetch|network|conexi/i.test(msg)) {
-    return "No hay conexión con el servidor. Revisa tu internet e inténtalo de nuevo.";
+    return "No hay conexiÃ³n con el servidor. Revisa tu internet e intÃ©ntalo de nuevo.";
   }
   if (code === "PGRST301" || /jwt/i.test(msg)) {
-    return "Tu sesión expiró o no es válida. Cierra sesión y vuelve a entrar.";
+    return "Tu sesiÃ³n expirÃ³ o no es vÃ¡lida. Cierra sesiÃ³n y vuelve a entrar.";
   }
 
   return (contexto ? contexto + ": " : "") + (msg || "error desconocido.");
@@ -203,7 +224,7 @@ function setButtonsDisabled(disabled) {
   document.querySelectorAll(".btn-row-action").forEach((b) => {
     if (!b.closest("#productPagination")) b.disabled = disabled;
   });
-  // Los selectores de envío se controlan por su propia petición.
+  // Los selectores de envÃ­o se controlan por su propia peticiÃ³n.
   document.querySelectorAll("select.envio-select").forEach((s) => (s.disabled = disabled));
 }
 
@@ -246,6 +267,130 @@ function formatFecha(valor) {
   return fmtFecha(valor);
 }
 
+function isCashMetodo(valor) {
+  const raw = String(valor || "").trim().toLowerCase();
+  return raw === "efectivo_contra_entrega" ||
+    raw === "efectivo_tienda" ||
+    raw.includes("efectivo") ||
+    raw.includes("contra entrega") ||
+    raw.includes("contraentrega") ||
+    raw.includes("tienda");
+}
+
+function metodoComprobanteLabel(valor) {
+  const raw = String(valor || "").trim();
+  const found = COMPROBANTE_METODOS.find((m) => m.value === raw);
+  if (found) return found.label;
+  const lower = raw.toLowerCase();
+  if (lower.includes("contra") || lower.includes("entrega")) return "Efectivo contra entrega";
+  if (lower.includes("tienda")) return "Efectivo en tienda";
+  if (lower === "efectivo") return "Efectivo contra entrega";
+  if (lower.includes("transfer") || lower.includes("bancol")) return "Transferencia";
+  return raw ? raw.replace(/_/g, " ") : "-";
+}
+
+function pagoMetodoFormValue(pedido) {
+  const pago = getPago(pedido);
+  const raw = String((pago && pago.metodo) || "").toLowerCase();
+  if (raw.includes("contra")) return "efectivo_contra_entrega";
+  if (raw.includes("tienda")) return "efectivo_tienda";
+  if (raw.includes("efectivo")) return "efectivo_contra_entrega";
+  if (raw.includes("transfer") || raw.includes("bancol")) return "transferencia";
+  return "transferencia";
+}
+
+function esCobroPedido(pedido) {
+  return pedido && pedido.estado === "pendiente_pago" &&
+    pagoMetodoFormValue(pedido) === "efectivo_contra_entrega";
+}
+
+function getOpenOrderPedido() {
+  return state.orders.find((p) => String(p.id_pedido) === String(state.openOrderId)) || null;
+}
+
+function getComprobantePedido(idPedido) {
+  return state.orderComprobantes[String(idPedido)] || null;
+}
+
+function comprobanteMetodoValor(c) {
+  return c ? String(c.metodo || c.metodo_pago || "").trim() : "";
+}
+
+function comprobantePagadorValor(c) {
+  return c ? String(c.pagador || c.quien_pago || c.quien_recibio || "").trim() : "";
+}
+
+function comprobanteMontoValor(c) {
+  if (!c) return null;
+  const raw = c.monto !== undefined && c.monto !== null ? c.monto : c.valor;
+  const numero = Number(raw);
+  return isFinite(numero) ? numero : null;
+}
+
+function comprobanteFechaValor(c) {
+  return c ? (c.fecha || c.fecha_pago || c.creado_en || c.created_at || null) : null;
+}
+
+function comprobanteNotaValor(c) {
+  return c ? String(c.nota || c.notas || "").trim() : "";
+}
+
+function comprobanteImagenPathValor(c) {
+  return c ? (c.imagen_path || c.imagen || c.ruta_imagen || c.comprobante_path || null) : null;
+}
+
+function comprobanteImagenesValor(c) {
+  if (!c) return [];
+  const raw = c.imagenes;
+  const single = comprobanteImagenPathValor(c);
+  const paths = Array.isArray(raw)
+    ? raw.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  if (single) {
+    const path = String(single).trim();
+    if (path && paths.indexOf(path) === -1) paths.unshift(path);
+  }
+  return paths;
+}
+
+function comprobanteImagenesCount(c) {
+  return comprobanteImagenesValor(c).length;
+}
+
+function comprobanteRegistradoPorValor(c) {
+  if (!c) return "";
+  const raw = c.registrado_por || c.creado_por || c.registrado_por_email ||
+    c.usuario_email || c.email || c.created_by_email || "";
+  if (!raw) return "";
+  if (state.user && state.user.id && String(state.user.id) === String(raw)) {
+    return state.user.email || String(raw);
+  }
+  return String(raw).trim();
+}
+
+function nowBogotaInputValue() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(new Date());
+  const map = {};
+  parts.forEach((p) => { map[p.type] = p.value; });
+  return map.year + "-" + map.month + "-" + map.day + "T" + map.hour + ":" + map.minute;
+}
+
+function bogotaLocalToIso(valor) {
+  if (!valor) return null;
+  const raw = String(valor).trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(raw)) return null;
+  const normalized = raw.length === 16 ? raw + ":00" : raw;
+  return normalized + "-05:00";
+}
+
 function estadoEnvioLabel(valor) {
   const found = ESTADOS_ENVIO.find((e) => e.value === valor);
   return found ? found.label : (valor || "-");
@@ -257,7 +402,7 @@ function estadoPedidoLabel(valor) {
   return String(valor || "-").replace(/_/g, " ");
 }
 
-/* ---------- autenticación ---------- */
+/* ---------- autenticaciÃ³n ---------- */
 
 async function init() {
   bindEvents();
@@ -267,9 +412,9 @@ async function init() {
   if (!window.supabase || !window.supabaseClient) {
     showLogin();
     showToast(
-      "No se cargó el SDK de Supabase o la configuración. Revisa js/supabaseClient.js.",
+      "No se cargÃ³ el SDK de Supabase o la configuraciÃ³n. Revisa js/supabaseClient.js.",
       "error",
-      "Error de configuración"
+      "Error de configuraciÃ³n"
     );
     return;
   }
@@ -286,7 +431,7 @@ async function init() {
     }
   } catch (error) {
     showLogin();
-    showToast(translateError(error, "No se pudo verificar la sesión"), "error");
+    showToast(translateError(error, "No se pudo verificar la sesiÃ³n"), "error");
   }
 
   getSupabase().auth.onAuthStateChange((event, session) => {
@@ -299,7 +444,17 @@ async function init() {
       state.productPage = 1;
       state.orders = [];
       state.orderDetails = {};
+      state.orderComprobantes = {};
       state.openOrderId = null;
+      state.comprobanteFormOrderId = null;
+      state.comprobanteMode = null;
+      state.comprobanteGallery = [];
+      state.comprobanteGalleryIndex = 0;
+      state.comprobanteSignedUrls = [];
+      state.paymentSaving = false;
+      closeOrderModal();
+      clearPaymentImages();
+      closeComprobanteLightbox();
       state.resenas = [];
       state.reviewLoadingOnce = false;
       showLogin();
@@ -342,7 +497,7 @@ function handleLogin(event) {
   errorBox.classList.remove("visible");
 
   if (!email || !password) {
-    errorBox.textContent = "Ingresa tu correo y tu contraseña.";
+    errorBox.textContent = "Ingresa tu correo y tu contraseÃ±a.";
     errorBox.classList.add("visible");
     return;
   }
@@ -356,11 +511,11 @@ function handleLogin(event) {
       const { data, error } = await sb.auth.signInWithPassword({ email, password });
       if (error) throw error;
       await enterPanel(data.user);
-      showToast("Sesión iniciada correctamente.", "success");
+      showToast("SesiÃ³n iniciada correctamente.", "success");
     } catch (error) {
       const msg = (error && /invalid login credentials/i.test(error.message || ""))
-        ? "Correo o contraseña incorrectos."
-        : translateError(error, "No se pudo iniciar sesión");
+        ? "Correo o contraseÃ±a incorrectos."
+        : translateError(error, "No se pudo iniciar sesiÃ³n");
       errorBox.textContent = msg;
       errorBox.classList.add("visible");
     } finally {
@@ -375,14 +530,24 @@ async function handleLogout() {
     const { error } = await getSupabase().auth.signOut();
     if (error) throw error;
   } catch (error) {
-    showToast(translateError(error, "No se pudo cerrar sesión"), "error");
+    showToast(translateError(error, "No se pudo cerrar sesiÃ³n"), "error");
   } finally {
     unsubscribeRealtime();
     state.user = null;
     state.products = [];
     state.orders = [];
     state.orderDetails = {};
+    state.orderComprobantes = {};
     state.openOrderId = null;
+    state.comprobanteFormOrderId = null;
+    state.comprobanteMode = null;
+    state.comprobanteGallery = [];
+    state.comprobanteGalleryIndex = 0;
+    state.comprobanteSignedUrls = [];
+    state.paymentSaving = false;
+    closeOrderModal();
+    clearPaymentImages();
+    closeComprobanteLightbox();
     state.resenas = [];
     state.reviewLoadingOnce = false;
     render();
@@ -546,7 +711,7 @@ function render() {
     showBox("emptyBox", true);
     document.querySelector("#emptyBox .state-title").textContent = "No hay productos con estos filtros";
     document.getElementById("emptyMessage").textContent =
-      "Ajusta la búsqueda o el filtro, o crea el primer producto.";
+      "Ajusta la bÃºsqueda o el filtro, o crea el primer producto.";
     updatePagination();
     return;
   }
@@ -577,7 +742,7 @@ function updatePagination() {
   const hasta = desde + state.products.length - 1;
   const totalPages = Math.max(1, Math.ceil(state.productsCount / state.productPageSize));
   const info = document.getElementById("productPageInfo");
-  if (info) info.textContent = "Mostrando " + desde + "–" + hasta + " de " + state.productsCount;
+  if (info) info.textContent = "Mostrando " + desde + "â€“" + hasta + " de " + state.productsCount;
 
   const prev = document.getElementById("prevProductPageBtn");
   const next = document.getElementById("nextProductPageBtn");
@@ -691,7 +856,7 @@ function renderMobileCards(list) {
 
     const meta = createEl("div", "m-card-meta");
     meta.appendChild(createEl("span", "", "Ref. " + p.referencia));
-    meta.appendChild(createEl("span", "", "Categoría: " + (p.categoria || "-")));
+    meta.appendChild(createEl("span", "", "CategorÃ­a: " + (p.categoria || "-")));
     meta.appendChild(createEl("span", "", formatPrecio(p.precio)));
     meta.appendChild(createEl("span", "", "Oferta: " + productOfferText(p)));
     const stockSpan = createEl("span", "", "Stock: ");
@@ -821,11 +986,11 @@ function validateProductForm() {
   }
   if (!categoria) {
     showFieldError("fCategoria");
-    errores.push("La categoría es obligatoria.");
+    errores.push("La categorÃ­a es obligatoria.");
   }
   if (!precioValido) {
     showFieldError("fPrecio");
-    errores.push("El precio debe ser un número mayor que 0.");
+    errores.push("El precio debe ser un nÃºmero mayor que 0.");
   }
   if (!stockValido) {
     showFieldError("fStock");
@@ -925,7 +1090,7 @@ async function handleSubmit(event) {
 
     if (errorInv) throw errorInv;
     if (!Array.isArray(inventarioData) || !inventarioData.length) {
-      throw new Error("No se encontró la fila de inventario creada por el trigger crear_inventario_inicial.");
+      throw new Error("No se encontrÃ³ la fila de inventario creada por el trigger crear_inventario_inicial.");
     }
 
     closeProductModal();
@@ -951,8 +1116,8 @@ async function toggleActivo(idProducto) {
 
   const nuevoValor = !producto.activo;
   const mensaje = nuevoValor
-    ? "¿Mostrar este producto en el catálogo?"
-    : "¿Ocultar este producto del catálogo? No se eliminará.";
+    ? "Â¿Mostrar este producto en el catÃ¡logo?"
+    : "Â¿Ocultar este producto del catÃ¡logo? No se eliminarÃ¡.";
   if (!confirm(mensaje)) return;
 
   try {
@@ -969,8 +1134,8 @@ async function toggleActivo(idProducto) {
     await loadProducts();
     showToast(
       nuevoValor
-        ? "El producto volvió a ser visible en el catálogo."
-        : "El producto se ocultó del catálogo (no se eliminó).",
+        ? "El producto volviÃ³ a ser visible en el catÃ¡logo."
+        : "El producto se ocultÃ³ del catÃ¡logo (no se eliminÃ³).",
       "success"
     );
   } catch (error) {
@@ -979,10 +1144,10 @@ async function toggleActivo(idProducto) {
 }
 
 /* =========================================================
-   RESEÑAS - carga, estados y moderación
-   La página pública solo muestra las reseñas con aprobada = true.
-   Nunca se borra una reseña: Publicar/Ocultar cambia aprobada y
-   revisada. Editar no cambia el estado de publicación.
+   RESEÃ‘AS - carga, estados y moderaciÃ³n
+   La pÃ¡gina pÃºblica solo muestra las reseÃ±as con aprobada = true.
+   Nunca se borra una reseÃ±a: Publicar/Ocultar cambia aprobada y
+   revisada. Editar no cambia el estado de publicaciÃ³n.
    ========================================================= */
 
 const RESENA_FILTROS = [
@@ -1012,7 +1177,7 @@ function estrellasNode(valor) {
   const v = Math.max(0, Math.min(5, parseInt(valor) || 0));
   const span = createEl("span", "rev-stars");
   span.setAttribute("aria-label", v + " de 5");
-  span.textContent = "★".repeat(v) + "☆".repeat(5 - v);
+  span.textContent = "â˜…".repeat(v) + "â˜†".repeat(5 - v);
   return span;
 }
 
@@ -1049,7 +1214,7 @@ async function loadResenas() {
     showBox("revLoadingBox", false);
     showBox("revErrorBox", true);
     document.getElementById("revErrorMessage").textContent =
-      translateError(error, "Error al consultar reseñas");
+      translateError(error, "Error al consultar reseÃ±as");
   } finally {
     state.reviewLoading = false;
   }
@@ -1071,9 +1236,9 @@ function renderResenas() {
     showBox("revTableWrap", false);
     document.getElementById("revMobileCards").textContent = "";
     showBox("revEmptyBox", true);
-    document.getElementById("revEmptyTitle").textContent = "Todavía no hay reseñas";
+    document.getElementById("revEmptyTitle").textContent = "TodavÃ­a no hay reseÃ±as";
     document.getElementById("revEmptyMessage").textContent =
-      "Las reseñas que envíen tus clientas aparecerán aquí.";
+      "Las reseÃ±as que envÃ­en tus clientas aparecerÃ¡n aquÃ­.";
     return;
   }
 
@@ -1084,7 +1249,7 @@ function renderResenas() {
     showBox("revEmptyBox", true);
     document.getElementById("revEmptyTitle").textContent = "Sin resultados";
     document.getElementById("revEmptyMessage").textContent =
-      "Ninguna reseña coincide con el filtro seleccionado.";
+      "Ninguna reseÃ±a coincide con el filtro seleccionado.";
     return;
   }
 
@@ -1128,7 +1293,7 @@ function renderResenasTable(list) {
     const tr = createEl("tr", st.key === "publicada" ? "" : "is-hidden");
 
     const tdNombre = createEl("td");
-    tdNombre.appendChild(createEl("strong", null, getReviewName(r) || "Anónima"));
+    tdNombre.appendChild(createEl("strong", null, getReviewName(r) || "AnÃ³nima"));
     tr.appendChild(tdNombre);
 
     const tdEstrellas = createEl("td");
@@ -1166,7 +1331,7 @@ function renderResenasMobile(list) {
 
     const body = createEl("div", "m-card-body");
     const top = createEl("div", "m-card-top");
-    top.appendChild(createEl("div", "m-card-name", getReviewName(r) || "Anónima"));
+    top.appendChild(createEl("div", "m-card-name", getReviewName(r) || "AnÃ³nima"));
     top.appendChild(createEl("span", "badge " + st.badge, st.label));
     body.appendChild(top);
 
@@ -1203,12 +1368,12 @@ async function setResenaEstado(idResena, aprobada) {
     renderResenas();
     showToast(
       aprobada
-        ? "Reseña publicada. Ya se ve en la página pública."
-        : "Reseña ocultada. Dejó de verse en la página pública.",
+        ? "ReseÃ±a publicada. Ya se ve en la pÃ¡gina pÃºblica."
+        : "ReseÃ±a ocultada. DejÃ³ de verse en la pÃ¡gina pÃºblica.",
       "success"
     );
   } catch (error) {
-    showToast(translateError(error, "No se pudo actualizar la reseña"), "error", "Error");
+    showToast(translateError(error, "No se pudo actualizar la reseÃ±a"), "error", "Error");
   }
 }
 
@@ -1246,7 +1411,7 @@ async function handleReviewEditSubmit(event) {
   const comentario = document.getElementById("revfComentario").value.trim();
 
   if (!nombre || !comentario || calificacion < 1 || calificacion > 5) {
-    err.textContent = "Revisa el nombre, la calificación (1 a 5) y el comentario.";
+    err.textContent = "Revisa el nombre, la calificaciÃ³n (1 a 5) y el comentario.";
     err.classList.add("visible");
     return;
   }
@@ -1270,9 +1435,9 @@ async function handleReviewEditSubmit(event) {
     if (idx !== -1 && data) state.resenas[idx] = data;
     closeReviewModal();
     renderResenas();
-    showToast("Reseña actualizada correctamente.", "success");
+    showToast("ReseÃ±a actualizada correctamente.", "success");
   } catch (error) {
-    const msg = translateError(error, "No se pudo guardar la reseña");
+    const msg = translateError(error, "No se pudo guardar la reseÃ±a");
     err.textContent = msg;
     err.classList.add("visible");
     showToast(msg, "error", "Error al guardar");
@@ -1283,7 +1448,7 @@ async function handleReviewEditSubmit(event) {
 }
 
 /* =========================================================
-   VIDEOS - listado, edición e importación desde Excel
+   VIDEOS - listado, ediciÃ³n e importaciÃ³n desde Excel
    Regla: nunca se elimina un video. Ocultar = activo = false.
    ========================================================= */
 
@@ -1483,7 +1648,7 @@ function generateVideoThumbnail(file) {
     }
 
     timeoutId = setTimeout(() => {
-      fail("El video tardó demasiado en cargar para generar la miniatura.");
+      fail("El video tardÃ³ demasiado en cargar para generar la miniatura.");
     }, 20000);
 
     video.addEventListener("error", () => {
@@ -1518,7 +1683,7 @@ async function ensureVideoIndex() {
     state.videos = Array.isArray(data) ? data : [];
     state.videoIndexLoaded = true;
   } catch (error) {
-    /* se reintenta al abrir la pestaña Videos */
+    /* se reintenta al abrir la pestaÃ±a Videos */
   }
 }
 
@@ -1637,12 +1802,12 @@ function renderVideosTable(list) {
 
     const tdTitle = document.createElement("td");
     const title = document.createElement("strong");
-    title.textContent = String(video.titulo || "Sin título");
+    title.textContent = String(video.titulo || "Sin tÃ­tulo");
     tdTitle.appendChild(title);
 
     const tdDesc = document.createElement("td");
     tdDesc.className = "cell-comment";
-    tdDesc.textContent = String(video.descripcion || "—");
+    tdDesc.textContent = String(video.descripcion || "â€”");
 
     const tdFile = document.createElement("td");
     const archivo = String(video.archivo || "").trim();
@@ -1697,7 +1862,7 @@ function renderVideosMobile(list) {
     top.className = "m-card-top";
     const name = document.createElement("div");
     name.className = "m-card-name";
-    name.textContent = String(video.titulo || "Sin título");
+    name.textContent = String(video.titulo || "Sin tÃ­tulo");
     const st = videoStatusBadge(video);
     const badge = document.createElement("span");
     badge.className = st.className;
@@ -1718,7 +1883,7 @@ function renderVideosMobile(list) {
 
     const desc = document.createElement("p");
     desc.className = "m-card-comment";
-    desc.textContent = String(video.descripcion || "—");
+    desc.textContent = String(video.descripcion || "â€”");
 
     const actions = document.createElement("div");
     actions.className = "m-card-actions";
@@ -1776,7 +1941,7 @@ function openVideoModal(video) {
     const archivo = video ? String(video.archivo || "").trim() : "";
     const weight = getVideoWeight(archivo);
     if (archivo) {
-      info.textContent = "Archivo actual: " + archivo + (weight ? " · " + formatBytes(weight) : "");
+      info.textContent = "Archivo actual: " + archivo + (weight ? " Â· " + formatBytes(weight) : "");
     } else if (video && videoUrl) {
       info.textContent = "Este video usa un enlace externo.";
     } else {
@@ -1833,7 +1998,7 @@ async function handleVideoSubmit(event) {
   }
 
   if (!titulo) {
-    showError("El título es obligatorio.");
+    showError("El tÃ­tulo es obligatorio.");
     return;
   }
 
@@ -1843,12 +2008,12 @@ async function handleVideoSubmit(event) {
       return;
     }
     if (file.size > VIDEO_MAX_BYTES) {
-      showError("Comprime el video: máximo 12 MB");
+      showError("Comprime el video: mÃ¡ximo 12 MB");
       return;
     }
   } else if (enlace) {
     if (!/^https?:\/\//i.test(enlace)) {
-      showError("Ingresa un enlace válido que empiece por http:// o https://.");
+      showError("Ingresa un enlace vÃ¡lido que empiece por http:// o https://.");
       return;
     }
   } else if (!editing || !current || !current.video_url) {
@@ -1950,8 +2115,8 @@ async function toggleVideoActivo(idVideo) {
     renderVideos();
     showToast(
       nuevoValor
-        ? "El video volvió a ser visible en la página pública."
-        : "El video se ocultó de la página pública (no se eliminó).",
+        ? "El video volviÃ³ a ser visible en la pÃ¡gina pÃºblica."
+        : "El video se ocultÃ³ de la pÃ¡gina pÃºblica (no se eliminÃ³).",
       "success"
     );
   } catch (error) {
@@ -1959,7 +2124,7 @@ async function toggleVideoActivo(idVideo) {
   }
 }
 
-/* ---------- importación desde Excel ---------- */
+/* ---------- importaciÃ³n desde Excel ---------- */
 
 async function handleVideoExcelFile(file) {
   if (!file) return;
@@ -1990,13 +2155,13 @@ async function handleVideoExcelFile(file) {
     if (label) label.textContent = "Archivo .xlsx";
     if (summary) summary.textContent = error.message || "No se pudo leer el Excel.";
     renderVideoImportList([]);
-    showToast(error.message || "No se pudo leer el Excel.", "error", "Excel no válido");
+    showToast(error.message || "No se pudo leer el Excel.", "error", "Excel no vÃ¡lido");
   }
 }
 
 async function parseVideoExcel(file) {
   if (typeof ExcelJS === "undefined") {
-    throw new Error("ExcelJS no está cargado.");
+    throw new Error("ExcelJS no estÃ¡ cargado.");
   }
 
   const workbook = new ExcelJS.Workbook();
@@ -2096,7 +2261,7 @@ async function buildVideoImportPreview() {
     const descripcion = String(row.descripcion || "").trim();
     const archivoRaw = String(row.archivo || "").trim();
 
-    if (!titulo) errors.push("El título es obligatorio.");
+    if (!titulo) errors.push("El tÃ­tulo es obligatorio.");
     if (!archivoRaw) {
       errors.push("Falta el nombre del archivo MP4.");
     } else if (!isMp4Name(archivoRaw)) {
@@ -2112,7 +2277,7 @@ async function buildVideoImportPreview() {
 
     const file = matchKey ? fileMap.get(matchKey) : null;
     if (archivoRaw && !file) {
-      errors.push("No se encontró el archivo " + archivoRaw + ".");
+      errors.push("No se encontrÃ³ el archivo " + archivoRaw + ".");
     }
 
     if (file) {
@@ -2120,9 +2285,9 @@ async function buildVideoImportPreview() {
         errors.push("Solo se permiten archivos MP4.");
       }
       if (file.size > VIDEO_MAX_BYTES) {
-        errors.push("Comprime el video: máximo 12 MB");
+        errors.push("Comprime el video: mÃ¡ximo 12 MB");
       } else if (file.size > VIDEO_WARN_BYTES) {
-        warnings.push("Pesa más de 6 MB. Si la página carga lenta, comprímelo.");
+        warnings.push("Pesa mÃ¡s de 6 MB. Si la pÃ¡gina carga lenta, comprÃ­melo.");
       }
     }
 
@@ -2204,7 +2369,7 @@ function renderVideoImportList(items) {
     meta.appendChild(weightText);
     if (item.cleanName && item.cleanName !== String(item.archivo || "").trim()) {
       const cleanText = document.createElement("span");
-      cleanText.textContent = "Se subirá a Storage como " + item.cleanName;
+      cleanText.textContent = "Se subirÃ¡ a Storage como " + item.cleanName;
       meta.appendChild(cleanText);
     }
 
@@ -2231,7 +2396,7 @@ function renderVideoImportList(items) {
 
 function downloadVideoTemplate() {
   if (typeof ExcelJS === "undefined") {
-    showToast("ExcelJS no está cargado.", "error", "Error");
+    showToast("ExcelJS no estÃ¡ cargado.", "error", "Error");
     return;
   }
 
@@ -2248,7 +2413,7 @@ function downloadVideoTemplate() {
 
     worksheet.addRow({
       titulo: "Labial mate",
-      descripcion: "Aplicación paso a paso",
+      descripcion: "AplicaciÃ³n paso a paso",
       archivo: "lampina.mp4",
       activo: "SI"
     });
@@ -2316,7 +2481,7 @@ async function importVideosFromExcel() {
 
   const validItems = videoImportState.items.filter((item) => !item.errors.length);
   if (!validItems.length) {
-    showToast("No hay videos válidos para importar.", "error", "Importación");
+    showToast("No hay videos vÃ¡lidos para importar.", "error", "ImportaciÃ³n");
     return;
   }
 
@@ -2330,7 +2495,7 @@ async function importVideosFromExcel() {
   let success = 0;
   const failures = [];
 
-  setVideoImportProgress(0, total, "Preparando importación...");
+  setVideoImportProgress(0, total, "Preparando importaciÃ³n...");
 
   for (let index = 0; index < validItems.length; index++) {
     const item = validItems[index];
@@ -2395,7 +2560,7 @@ async function importVideosFromExcel() {
   showVideoImportReport(success, failures, total);
 
   if (failures.length) {
-    showToast("Importación terminada con " + failures.length + " error(es).", "error", "Importar videos");
+    showToast("ImportaciÃ³n terminada con " + failures.length + " error(es).", "error", "Importar videos");
   } else {
     showToast("Videos importados correctamente.", "success");
   }
@@ -2462,12 +2627,12 @@ function bindVideoEvents() {
       }
       if (file.size > VIDEO_MAX_BYTES) {
         info.className = "import-hint is-error";
-        info.textContent = file.name + " · " + formatBytes(file.size) + " · Comprime el video: máximo 12 MB";
+        info.textContent = file.name + " Â· " + formatBytes(file.size) + " Â· Comprime el video: mÃ¡ximo 12 MB";
         return;
       }
       info.className = "import-hint" + (file.size > VIDEO_WARN_BYTES ? " is-warning" : "");
-      info.textContent = file.name + " · " + formatBytes(file.size) +
-        (file.size > VIDEO_WARN_BYTES ? " · Pesa más de 6 MB, recomendamos comprimirlo." : "");
+      info.textContent = file.name + " Â· " + formatBytes(file.size) +
+        (file.size > VIDEO_WARN_BYTES ? " Â· Pesa mÃ¡s de 6 MB, recomendamos comprimirlo." : "");
     });
   }
 
@@ -2554,7 +2719,7 @@ function bindVideoEvents() {
 }
 
 /* =========================================================
-   IMPORTAR PRODUCTOS E IMÁGENES
+   IMPORTAR PRODUCTOS E IMÃGENES
    ========================================================= */
 
 const PRODUCT_BUCKET = "Img_Producto";
@@ -2832,7 +2997,7 @@ async function getProductProviderField(sb) {
       if (found) field = found;
     }
   } catch (e) {
-    /* se usa el nombre estándar */
+    /* se usa el nombre estÃ¡ndar */
   }
 
   productProviderFieldCache = field;
@@ -2930,7 +3095,7 @@ async function buildProductImageBlob(file) {
   const image = await decodeProductImage(file);
   const width = Number(image.naturalWidth || image.width || 0);
   const height = Number(image.naturalHeight || image.height || 0);
-  if (!width || !height) throw new Error("La imagen " + file.name + " no tiene dimensiones válidas.");
+  if (!width || !height) throw new Error("La imagen " + file.name + " no tiene dimensiones vÃ¡lidas.");
 
   const scale = Math.min(1, PRODUCT_IMAGE_MAX_SIDE / Math.max(width, height));
   const canvas = document.createElement("canvas");
@@ -2995,14 +3160,14 @@ async function handleProductExcelFile(file) {
     if (label) label.textContent = "Archivo .xlsx";
     if (summary) summary.textContent = error.message || "No se pudo leer el Excel.";
     renderProductImportList([], [], productImportState.imageErrors);
-    showToast(error.message || "No se pudo leer el Excel.", "error", "Excel no válido");
+    showToast(error.message || "No se pudo leer el Excel.", "error", "Excel no vÃ¡lido");
   }
 }
 
 async function parseProductExcel(file) {
-  if (typeof ExcelJS === "undefined") throw new Error("ExcelJS no está cargado.");
+  if (typeof ExcelJS === "undefined") throw new Error("ExcelJS no estÃ¡ cargado.");
   if (file.size > PRODUCT_EXCEL_MAX_BYTES) {
-    throw new Error("El Excel supera el máximo de 10 MB.");
+    throw new Error("El Excel supera el mÃ¡ximo de 10 MB.");
   }
 
   const workbook = new ExcelJS.Workbook();
@@ -3062,7 +3227,7 @@ async function parseProductExcel(file) {
     });
 
     if (rows.length > PRODUCT_MAX_ROWS) {
-      throw new Error("El Excel supera el máximo de " + PRODUCT_MAX_ROWS + " productos.");
+      throw new Error("El Excel supera el mÃ¡ximo de " + PRODUCT_MAX_ROWS + " productos.");
     }
   }
 
@@ -3085,11 +3250,11 @@ async function handleProductImageFiles(fileList) {
   incoming.forEach((file) => {
     const key = productImageKey(file.name);
     if (!key) {
-      rejected.push(file.name + ": el nombre no contiene una referencia válida.");
+      rejected.push(file.name + ": el nombre no contiene una referencia vÃ¡lida.");
     } else if (!isProductImageFile(file)) {
       rejected.push(file.name + ": solo se permiten PNG, JPG o WebP.");
     } else if (file.size > PRODUCT_IMAGE_MAX_BYTES) {
-      rejected.push(file.name + ": supera el máximo de 15 MB.");
+      rejected.push(file.name + ": supera el mÃ¡ximo de 15 MB.");
     } else {
       map.set(key, file);
     }
@@ -3102,7 +3267,7 @@ async function handleProductImageFiles(fileList) {
   if (label) label.textContent = productImportState.images.length + " imagen(es) cargada(s)";
 
   if (rejected.length) {
-    showToast(rejected.length + " imagen(es) no se cargaron. Revisa el detalle.", "error", "Imágenes");
+    showToast(rejected.length + " imagen(es) no se cargaron. Revisa el detalle.", "error", "ImÃ¡genes");
   }
 
   await buildProductImportPreview();
@@ -3117,7 +3282,7 @@ async function buildProductImportPreview() {
 
   if (!rows.length && !images.length) {
     productImportState.items = [];
-    if (summary) summary.textContent = "Selecciona el Excel y/o arrastra las imágenes para ver la vista previa.";
+    if (summary) summary.textContent = "Selecciona el Excel y/o arrastra las imÃ¡genes para ver la vista previa.";
     if (confirmBtn) {
       confirmBtn.textContent = "Importar productos";
       confirmBtn.disabled = true;
@@ -3174,7 +3339,7 @@ async function buildProductImportPreview() {
 
     const precio = parseProductNumber(row.precioRaw);
     if (!isFinite(precio) || precio < 0) {
-      errors.push("El precio debe ser un número mayor o igual a 0.");
+      errors.push("El precio debe ser un nÃºmero mayor o igual a 0.");
     }
 
     const stock = parseProductNumber(row.stockRaw);
@@ -3188,18 +3353,18 @@ async function buildProductImportPreview() {
     const precioOferta = parseProductNumber(row.precioOfertaRaw);
     if (enOferta === true) {
       if (!isFinite(precioOferta) || precioOferta < 0) {
-        errors.push("Si en_oferta es SI, precio_oferta debe ser un número mayor o igual a 0.");
+        errors.push("Si en_oferta es SI, precio_oferta debe ser un nÃºmero mayor o igual a 0.");
       } else if (isFinite(precio) && precioOferta >= precio) {
         errors.push("El precio de oferta debe ser menor que el precio normal.");
       }
     } else if (enOferta === false && productCellTextValue(row.precioOfertaRaw) !== "") {
-      warnings.push("Como en_oferta es NO, el precio_oferta se guardará vacío.");
+      warnings.push("Como en_oferta es NO, el precio_oferta se guardarÃ¡ vacÃ­o.");
     }
 
     const precioProveedorRaw = productCellTextValue(row.precioProveedorRaw);
     const precioProveedor = parseProductNumber(row.precioProveedorRaw);
     if (precioProveedorRaw !== "" && (!isFinite(precioProveedor) || precioProveedor < 0)) {
-      errors.push("El precio_proveedor debe ser un número mayor o igual a 0.");
+      errors.push("El precio_proveedor debe ser un nÃºmero mayor o igual a 0.");
     }
 
     const activo = parseProductSiNo(row.activoRaw);
@@ -3248,7 +3413,7 @@ async function buildProductImportPreview() {
         imageFile: file,
         imageUrl: null,
         existing: product || null,
-        errors: product ? [] : ["No hay ningún producto con esa referencia en la base de datos."],
+        errors: product ? [] : ["No hay ningÃºn producto con esa referencia en la base de datos."],
         warnings: [],
         type: "image"
       };
@@ -3270,7 +3435,7 @@ async function buildProductImportPreview() {
         " con producto en la base, " + sinProducto + " sin producto";
     } else {
       summary.textContent =
-        nuevos + " nuevos, " + actualizan + " se actualizan, " + conErrores + " con errores, " + imagenes + " imágenes";
+        nuevos + " nuevos, " + actualizan + " se actualizan, " + conErrores + " con errores, " + imagenes + " imÃ¡genes";
     }
   }
 
@@ -3289,7 +3454,7 @@ async function buildProductImportPreview() {
   renderProductImportList(allItems, [], productImportState.imageErrors);
 
   if (confirmBtn) {
-    confirmBtn.textContent = rows.length ? "Importar productos" : "Aplicar imágenes";
+    confirmBtn.textContent = rows.length ? "Importar productos" : "Aplicar imÃ¡genes";
     confirmBtn.disabled = productImportState.running || !allItems.some((item) => !item.errors.length);
   }
 }
@@ -3340,9 +3505,9 @@ function renderProductImportList(items, unmatchedImages, imageErrors) {
         ]
       : [
           "Ref. " + (item.referencia || "-"),
-          isFinite(item.precio) ? formatPrecio(item.precio) : "Precio inválido",
+          isFinite(item.precio) ? formatPrecio(item.precio) : "Precio invÃ¡lido",
           "Stock: " + (Number.isInteger(item.stock) ? item.stock : "-"),
-          "Categoría: " + (item.categoria || "-"),
+          "CategorÃ­a: " + (item.categoria || "-"),
           "Proveedor: " + (item.proveedor || "-"),
           "Tonos: " + ((item.tonos || []).length),
           item.enOferta ? "Oferta: " + formatPrecio(item.precioOferta) : "Sin oferta",
@@ -3381,8 +3546,8 @@ function renderProductImportList(items, unmatchedImages, imageErrors) {
     const title = document.createElement("div");
     title.className = "import-item-title";
     title.textContent = unmatchedImages.length
-      ? "Imágenes sin producto coincidente"
-      : "Imágenes no cargadas";
+      ? "ImÃ¡genes sin producto coincidente"
+      : "ImÃ¡genes no cargadas";
     head.appendChild(title);
     card.appendChild(head);
 
@@ -3395,7 +3560,7 @@ function renderProductImportList(items, unmatchedImages, imageErrors) {
     if (unmatchedImages.length > 25) {
       const p = document.createElement("p");
       p.className = "import-warning";
-      p.textContent = "+" + (unmatchedImages.length - 25) + " imagen(es) más.";
+      p.textContent = "+" + (unmatchedImages.length - 25) + " imagen(es) mÃ¡s.";
       card.appendChild(p);
     }
 
@@ -3412,7 +3577,7 @@ function renderProductImportList(items, unmatchedImages, imageErrors) {
 
 function downloadProductTemplate() {
   if (typeof ExcelJS === "undefined") {
-    showToast("ExcelJS no está cargado.", "error", "Error");
+    showToast("ExcelJS no estÃ¡ cargado.", "error", "Error");
     return;
   }
 
@@ -3430,7 +3595,7 @@ function downloadProductTemplate() {
     products.addRow({
       referencia: "EJ-001",
       nombre: "Labial mate",
-      descripcion: "Labial de larga duración",
+      descripcion: "Labial de larga duraciÃ³n",
       precio: 45000,
       categoria: "Maquillaje",
       proveedor: "Proveedor ejemplo",
@@ -3451,7 +3616,7 @@ function downloadProductTemplate() {
 
     videos.addRow({
       titulo: "Labial mate",
-      descripcion: "Aplicación paso a paso",
+      descripcion: "AplicaciÃ³n paso a paso",
       archivo: "lampina.mp4",
       activo: "SI"
     });
@@ -3502,7 +3667,7 @@ function styleCatalogSheet(worksheet) {
 
 function exportSiNo(value) {
   if (value === true || value === 1) return "SI";
-  if (typeof value === "string") return /^s[ií]$/i.test(value.trim()) ? "SI" : "NO";
+  if (typeof value === "string") return /^s[iÃ­]$/i.test(value.trim()) ? "SI" : "NO";
   return "NO";
 }
 
@@ -3540,7 +3705,7 @@ async function downloadCurrentCatalog() {
   }
 
   try {
-    if (typeof ExcelJS === "undefined") throw new Error("ExcelJS no está cargado.");
+    if (typeof ExcelJS === "undefined") throw new Error("ExcelJS no estÃ¡ cargado.");
 
     const [productos, videos] = await Promise.all([
       fetchAllTableRows("productos", EXPORT_PRODUCTOS_SELECT, 1000),
@@ -3724,7 +3889,7 @@ async function updateProductImages(items, idMap) {
           failures.push({
             referencia: item.referencia,
             archivo: item.imageFile ? item.imageFile.name : "",
-            message: "No se encontró el id del producto para actualizar la imagen."
+            message: "No se encontrÃ³ el id del producto para actualizar la imagen."
           });
           return;
         }
@@ -3744,7 +3909,7 @@ async function updateProductImages(items, idMap) {
           failures.push({
             referencia: item.referencia,
             archivo: item.imageFile ? item.imageFile.name : "",
-            message: "No se encontró el producto para actualizar la imagen."
+            message: "No se encontrÃ³ el producto para actualizar la imagen."
           });
         }
       })
@@ -3836,7 +4001,7 @@ async function verifyProductImport(items, idMap) {
   expected.forEach((item) => {
     const row = rowMap.get(item.refKey);
     if (!row) {
-      mismatches.push({ referencia: item.referencia, motivo: "No se encontró el producto en la base de datos." });
+      mismatches.push({ referencia: item.referencia, motivo: "No se encontrÃ³ el producto en la base de datos." });
       return;
     }
 
@@ -3945,11 +4110,11 @@ function showProductImportReport(success, total, productFailures, imageFailures,
   }
   if (verification) {
     verification.mismatches.forEach((mismatch) => {
-      failures.push({ referencia: mismatch.referencia, tipo: "Verificación", archivo: "", detalle: mismatch.motivo });
+      failures.push({ referencia: mismatch.referencia, tipo: "VerificaciÃ³n", archivo: "", detalle: mismatch.motivo });
     });
   }
   if (verificationError) {
-    failures.push({ referencia: "", tipo: "Verificación", archivo: "", detalle: verificationError });
+    failures.push({ referencia: "", tipo: "VerificaciÃ³n", archivo: "", detalle: verificationError });
   }
   if (generalError) {
     failures.push({ referencia: "", tipo: "Error general", archivo: "", detalle: generalError });
@@ -3959,7 +4124,7 @@ function showProductImportReport(success, total, productFailures, imageFailures,
     .forEach((item) => {
       failures.push({
         referencia: item.referencia,
-        tipo: "Validación",
+        tipo: "ValidaciÃ³n",
         archivo: item.imageFile ? item.imageFile.name : "",
         detalle: item.errors.join(" ")
       });
@@ -3982,7 +4147,7 @@ function showProductImportReport(success, total, productFailures, imageFailures,
   if (hideResult) {
     const hideText = document.createElement("p");
     hideText.textContent =
-      "Productos ocultados: " + hideResult.hidden + ". No se eliminó ningún registro.";
+      "Productos ocultados: " + hideResult.hidden + ". No se eliminÃ³ ningÃºn registro.";
     report.appendChild(hideText);
   }
 
@@ -3991,7 +4156,7 @@ function showProductImportReport(success, total, productFailures, imageFailures,
     verified.className = "import-verification";
     verified.textContent =
       "Verificado en la base de datos: " + verification.products + " productos, " +
-      verification.stock + " stock, " + verification.images + " imágenes";
+      verification.stock + " stock, " + verification.images + " imÃ¡genes";
     report.appendChild(verified);
   }
 
@@ -4007,7 +4172,7 @@ function showProductImportReport(success, total, productFailures, imageFailures,
     });
     if (failures.length > 40) {
       const li = document.createElement("li");
-      li.textContent = "+" + (failures.length - 40) + " incidencia(s) más. Descarga el CSV para verlas todas.";
+      li.textContent = "+" + (failures.length - 40) + " incidencia(s) mÃ¡s. Descarga el CSV para verlas todas.";
       list.appendChild(li);
     }
     report.appendChild(list);
@@ -4030,7 +4195,7 @@ function showProductImportReport(success, total, productFailures, imageFailures,
   catalogLink.href = "index.html#catalogo";
   catalogLink.target = "_blank";
   catalogLink.rel = "noopener";
-  catalogLink.textContent = "Ver catálogo público";
+  catalogLink.textContent = "Ver catÃ¡logo pÃºblico";
   actions.appendChild(catalogLink);
 
   report.appendChild(actions);
@@ -4041,7 +4206,7 @@ async function importProductsFromExcel() {
 
   const validItems = productImportState.items.filter((item) => !item.errors.length);
   if (!validItems.length) {
-    showToast("No hay productos ni imágenes válidos para importar.", "error", "Importación");
+    showToast("No hay productos ni imÃ¡genes vÃ¡lidos para importar.", "error", "ImportaciÃ³n");
     return;
   }
 
@@ -4065,13 +4230,13 @@ async function importProductsFromExcel() {
       if (!missing.length) {
         hideMissing = false;
         showToast("Todos los productos de la base ya vienen en el archivo.", "info", "Ocultar productos");
-      } else if (!confirm("Se ocultarán " + missing.length + " producto(s) que no vienen en el Excel. No se eliminarán. ¿Continuar?")) {
+      } else if (!confirm("Se ocultarÃ¡n " + missing.length + " producto(s) que no vienen en el Excel. No se eliminarÃ¡n. Â¿Continuar?")) {
         hideMissing = false;
         if (hideInput) hideInput.checked = false;
       }
     } catch (error) {
       hideMissing = false;
-      showToast(translateError(error, "No se pudo preparar la ocultación"), "error", "Importación");
+      showToast(translateError(error, "No se pudo preparar la ocultaciÃ³n"), "error", "ImportaciÃ³n");
     }
   }
 
@@ -4104,7 +4269,7 @@ async function importProductsFromExcel() {
   let verificationError = "";
   const idMap = new Map();
 
-  setProductImportProgress(0, totalSteps, "Preparando importación...");
+  setProductImportProgress(0, totalSteps, "Preparando importaciÃ³n...");
 
   try {
     const sb = getSupabase();
@@ -4139,7 +4304,7 @@ async function importProductsFromExcel() {
     });
 
     totalSteps = importable.length + imageItems.length;
-    setProductImportProgress(0, totalSteps, "Preparando importación...");
+    setProductImportProgress(0, totalSteps, "Preparando importaciÃ³n...");
 
     let imagesDone = 0;
     for (let index = 0; index < imageItems.length; index += 3) {
@@ -4160,7 +4325,7 @@ async function importProductsFromExcel() {
             setProductImportProgress(
               completedSteps,
               totalSteps,
-              "Imágenes: " + imagesDone + " de " + imageItems.length
+              "ImÃ¡genes: " + imagesDone + " de " + imageItems.length
             );
           }
         })
@@ -4241,7 +4406,7 @@ async function importProductsFromExcel() {
         ? await verifyProductImport(importable, idMap)
         : { products: 0, stock: 0, images: 0, mismatches: [] };
     } catch (error) {
-      verificationError = translateError(error, "No se pudo verificar la importación");
+      verificationError = translateError(error, "No se pudo verificar la importaciÃ³n");
     }
 
     if (verification && standaloneImageItems.length) {
@@ -4274,17 +4439,17 @@ async function importProductsFromExcel() {
     const hasValidationErrors = productImportState.items.some((item) => item.errors.length);
     const hasHideErrors = !!(hideResult && hideResult.failures.length);
     if (productFailures.length || imageFailures.length || inventoryFailures.length || providerFailures.length || hasValidationErrors || hasHideErrors || (verification && verification.mismatches.length) || verificationError) {
-      showToast("Importación terminada con incidencias. Revisa el informe.", "error", "Importar productos");
+      showToast("ImportaciÃ³n terminada con incidencias. Revisa el informe.", "error", "Importar productos");
     } else {
       showToast(
         productItems.length
           ? "Productos importados y verificados correctamente."
-          : "Imágenes aplicadas y verificadas correctamente.",
+          : "ImÃ¡genes aplicadas y verificadas correctamente.",
         "success"
       );
     }
   } catch (error) {
-    const message = translateError(error, "No se pudo completar la importación");
+    const message = translateError(error, "No se pudo completar la importaciÃ³n");
     showProductImportReport(
       idMap.size,
       productItems.length,
@@ -4325,7 +4490,7 @@ function resetProductImport() {
   const excelLabel = document.getElementById("productExcelFileName");
   const imageLabel = document.getElementById("productImageFileName");
   if (excelLabel) excelLabel.textContent = "Archivo .xlsx";
-  if (imageLabel) imageLabel.textContent = "Puedes seleccionar varias imágenes";
+  if (imageLabel) imageLabel.textContent = "Puedes seleccionar varias imÃ¡genes";
 
   const summary = document.getElementById("productImportSummary");
   if (summary) summary.textContent = "";
@@ -4422,7 +4587,7 @@ function bindProductEvents() {
 }
 
 /* =========================================================
-   VISTAS / PESTAÑAS
+   VISTAS / PESTAÃ‘AS
    ========================================================= */
 
 function switchView(view) {
@@ -4445,6 +4610,9 @@ function switchView(view) {
   if (view === "pedidos" && !state.orderLoadingOnce && state.orders.length === 0) {
     loadOrders();
   }
+  if (view === "pedidos" && !state.backup.summary && !state.backup.loading) {
+    refreshBackupSummary();
+  }
   if (view === "resenas" && !state.reviewLoadingOnce && state.resenas.length === 0) {
     loadResenas();
   }
@@ -4462,6 +4630,42 @@ function switchView(view) {
 /* =========================================================
    PEDIDOS - carga
    ========================================================= */
+
+async function loadOrderComprobantes(orders) {
+  const map = {};
+  state.orderComprobantes = map;
+  const ids = (Array.isArray(orders) ? orders : [])
+    .map((p) => p && p.id_pedido)
+    .filter((id) => id !== null && id !== undefined);
+  if (!ids.length) return;
+
+  try {
+    const sb = getSupabase();
+    const { data, error } = await sb
+      .from("comprobantes_pago")
+      .select("*")
+      .in("id_pedido", ids)
+      .eq("anulado", false);
+    if (error) throw error;
+
+    (Array.isArray(data) ? data : []).forEach((comprobante) => {
+      if (!comprobante) return;
+      const key = String(comprobante.id_pedido);
+      const prev = map[key];
+      if (!prev) {
+        map[key] = comprobante;
+        return;
+      }
+      const fecha = comprobanteFechaValor(comprobante);
+      const prevFecha = comprobanteFechaValor(prev);
+      const tiempo = fecha ? (Date.parse(fecha) || 0) : 0;
+      const prevTiempo = prevFecha ? (Date.parse(prevFecha) || 0) : -1;
+      if (tiempo >= prevTiempo) map[key] = comprobante;
+    });
+  } catch (error) {
+    console.warn("No se pudieron cargar los comprobantes:", supabaseErrorMessage(error, "error desconocido"));
+  }
+}
 
 async function loadOrders() {
   if (state.orderLoading) return;
@@ -4482,6 +4686,7 @@ async function loadOrders() {
     if (error) throw error;
 
     state.orders = Array.isArray(data) ? data : [];
+    await loadOrderComprobantes(state.orders);
     state.orderLoadingOnce = true;
     state.orderLoading = false; 
     renderOrders();
@@ -4530,9 +4735,9 @@ function renderOrders() {
     showBox("ordTableWrap", false);
     document.getElementById("ordMobileCards").textContent = "";
     showBox("ordEmptyBox", true);
-    document.getElementById("ordEmptyTitle").textContent = "Todavía no hay pedidos";
+    document.getElementById("ordEmptyTitle").textContent = "TodavÃ­a no hay pedidos";
     document.getElementById("ordEmptyMessage").textContent =
-      "Los pedidos aparecerán aquí solos, en tiempo real, sin recargar la página.";
+      "Los pedidos aparecerÃ¡n aquÃ­ solos, en tiempo real, sin recargar la pÃ¡gina.";
     return;
   }
 
@@ -4543,7 +4748,7 @@ function renderOrders() {
     showBox("ordEmptyBox", true);
     document.getElementById("ordEmptyTitle").textContent = "Sin resultados";
     document.getElementById("ordEmptyMessage").textContent =
-      "Ningún pedido coincide con la búsqueda o el filtro seleccionado.";
+      "NingÃºn pedido coincide con la bÃºsqueda o el filtro seleccionado.";
     return;
   }
 
@@ -4606,11 +4811,11 @@ function envioInfoNode(pedido) {
     return createEl("span", "entrega-tag recoge", "Recoge en tienda");
   }
   const envio = getEnvio(pedido);
-  if (!envio) return createEl("span", "envio-vacio", "Sin envío registrado");
+  if (!envio) return createEl("span", "envio-vacio", "Sin envÃ­o registrado");
 
   const frag = document.createDocumentFragment();
   frag.appendChild(createEl("div", "entrega-tag domicilio", "Domicilio"));
-  frag.appendChild(createEl("div", null, envio.direccion || "Sin dirección"));
+  frag.appendChild(createEl("div", null, envio.direccion || "Sin direcciÃ³n"));
   return frag;
 }
 
@@ -4629,6 +4834,16 @@ function envioSelectNode(pedido) {
     select.appendChild(option);
   });
   return select;
+}
+
+function comprobanteMarkNode(pedido) {
+  const comprobante = getComprobantePedido(pedido.id_pedido);
+  if (!comprobante) return null;
+  const total = comprobanteImagenesCount(comprobante);
+  const texto = total
+    ? total + (total === 1 ? " imagen" : " imágenes")
+    : "Comprobante";
+  return createEl("span", "comprobante-mark", texto);
 }
 
 function renderOrdersTable(list) {
@@ -4656,7 +4871,7 @@ function renderOrdersTable(list) {
 
     if (p.notas) {
       tdCliente.appendChild(document.createElement("br"));
-      const smallNotas = createEl("small", null, "📝 " + p.notas);
+      const smallNotas = createEl("small", null, "ðŸ“ " + p.notas);
       smallNotas.style.color = "#6B7280";
       tdCliente.appendChild(smallNotas);
     }
@@ -4670,6 +4885,8 @@ function renderOrdersTable(list) {
 
     const tdPago = createEl("td");
     tdPago.appendChild(pagoNode(p));
+    const marca = comprobanteMarkNode(p);
+    if (marca) tdPago.appendChild(marca);
     tr.appendChild(tdPago);
 
     const tdEstado = createEl("td");
@@ -4682,6 +4899,9 @@ function renderOrdersTable(list) {
 
     const tdAcciones = createEl("td", "cell-actions");
     tdAcciones.appendChild(envioSelectNode(p));
+    if (esCobroPedido(p)) {
+      tdAcciones.appendChild(actionButton("cobro", p.id_pedido, "Registrar cobro"));
+    }
     tdAcciones.appendChild(actionButton("detail", p.id_pedido, "Detalle"));
     tr.appendChild(tdAcciones);
 
@@ -4723,6 +4943,8 @@ function renderOrdersMobile(list) {
 
     const pagoSpan = createEl("span");
     pagoSpan.appendChild(pagoNode(p));
+    const marca = comprobanteMarkNode(p);
+    if (marca) pagoSpan.appendChild(marca);
     meta.appendChild(pagoSpan);
     card.appendChild(meta);
 
@@ -4730,14 +4952,17 @@ function renderOrdersMobile(list) {
       createEl(
         "div",
         "ord-card-envio",
-        isRecoge(p) ? "Recoge en tienda" : "📍 " + ((envio && envio.direccion) || "Sin dirección")
+        isRecoge(p) ? "Recoge en tienda" : "ðŸ“ " + ((envio && envio.direccion) || "Sin direcciÃ³n")
       )
     );
 
-    if (p.notas) card.appendChild(createEl("div", "ord-card-notas", "📝 " + p.notas));
+    if (p.notas) card.appendChild(createEl("div", "ord-card-notas", "ðŸ“ " + p.notas));
 
     const actions = createEl("div", "ord-card-actions");
     actions.appendChild(envioSelectNode(p));
+    if (esCobroPedido(p)) {
+      actions.appendChild(actionButton("cobro", p.id_pedido, "Registrar cobro"));
+    }
     actions.appendChild(actionButton("detail", p.id_pedido, "Ver detalle"));
     card.appendChild(actions);
 
@@ -4780,7 +5005,7 @@ function subscribeRealtime() {
   try {
     sb = getSupabase();
   } catch (error) {
-    setRealtimeStatus("error", "No se pudo iniciar el tiempo real: falta la conexión con Supabase.");
+    setRealtimeStatus("error", "No se pudo iniciar el tiempo real: falta la conexiÃ³n con Supabase.");
     return;
   }
 
@@ -4814,16 +5039,16 @@ function subscribeRealtime() {
     )
     .subscribe((status) => {
       if (status === "SUBSCRIBED") {
-        setRealtimeStatus("live", "En vivo - los pedidos nuevos aparecen automáticamente.");
+        setRealtimeStatus("live", "En vivo - los pedidos nuevos aparecen automÃ¡ticamente.");
         loadOrders();
       } else if (status === "CHANNEL_ERROR") {
         setRealtimeStatus("error",
-          "Error en el canal de tiempo real. Revisa que 'pedidos' y 'envios' estén en la " +
-          "publicación supabase_realtime (ver sql/rls_admin.sql).");
+          "Error en el canal de tiempo real. Revisa que 'pedidos' y 'envios' estÃ©n en la " +
+          "publicaciÃ³n supabase_realtime (ver sql/rls_admin.sql).");
       } else if (status === "TIMED_OUT") {
-        setRealtimeStatus("error", "La conexión de tiempo real expiró. Usa Reintentar conexión.");
+        setRealtimeStatus("error", "La conexiÃ³n de tiempo real expirÃ³. Usa Reintentar conexiÃ³n.");
       } else if (status === "CLOSED") {
-        setRealtimeStatus("error", "La conexión de tiempo real se cerró. Usa Reintentar conexión.");
+        setRealtimeStatus("error", "La conexiÃ³n de tiempo real se cerrÃ³. Usa Reintentar conexiÃ³n.");
       } else {
         setRealtimeStatus("connecting", "Conectando actualizaciones en tiempo real...");
       }
@@ -4846,24 +5071,35 @@ function buildOrderDetailHead(pedido, cliente, envio, pago) {
   };
 
   add("Cliente", (cliente && cliente.nombre) || "-");
-  add("Identificación", (cliente && cliente.identificacion) || "-");
-  add("Teléfono", (cliente && cliente.telefono) || "-");
+  add("IdentificaciÃ³n", (cliente && cliente.identificacion) || "-");
+  add("TelÃ©fono", (cliente && cliente.telefono) || "-");
   add("Tipo de entrega", isRecoge(pedido) ? "Recoge en tienda" : "Domicilio");
   add("Estado del pedido", estadoPedidoLabel(pedido.estado));
   add("Pago", ((pago && pago.metodo) || "Sin registro") + " - " + ((pago && pago.estado) || "-"));
   add(
-    "Dirección",
-    isRecoge(pedido) ? "Recoge en tienda" : (envio && envio.direccion) || "Sin dirección"
+    "DirecciÃ³n",
+    isRecoge(pedido) ? "Recoge en tienda" : (envio && envio.direccion) || "Sin direcciÃ³n"
   );
   add("Notas", pedido.notas || "Ninguna");
 
   return head;
 }
 
-async function openOrderDetail(idPedido) {
+async function openOrderDetail(idPedido, options) {
+  const opts = options || {};
   state.openOrderId = idPedido;
   const pedido = state.orders.find((p) => String(p.id_pedido) === String(idPedido));
   if (!pedido) return;
+
+  clearPaymentImages();
+  state.comprobanteFormOrderId = null;
+  state.comprobanteMode = null;
+  state.comprobanteGallery = [];
+  state.comprobanteGalleryIndex = 0;
+  state.comprobanteSignedUrls = [];
+  setOrderTabUI("detalle");
+  const comprobanteBody = document.getElementById("ordComprobanteBody");
+  if (comprobanteBody) comprobanteBody.textContent = "";
 
   const cliente = getCliente(pedido);
   const envio = getEnvio(pedido);
@@ -4909,6 +5145,9 @@ async function openOrderDetail(idPedido) {
 
     if (!lineas.length) {
       body.appendChild(createEl("p", "envio-vacio", "Este pedido no tiene productos registrados."));
+      if (opts.openComprobante && pedido.estado === "pendiente_pago") {
+        showOrderTab("comprobante", { method: pagoMetodoFormValue(pedido) });
+      }
       return;
     }
 
@@ -4992,10 +5231,12 @@ async function openOrderDetail(idPedido) {
       actions.style.flexWrap = "wrap";
       actions.style.marginTop = "14px";
 
-      const confirmar = createEl("button", "btn btn-primary btn-sm", "Confirmar pago");
+      const cobro = esCobroPedido(pedido);
+      const confirmar = createEl("button", "btn btn-primary btn-sm", cobro ? "Registrar cobro" : "Confirmar pago");
       confirmar.type = "button";
       confirmar.setAttribute("data-pago-action", "confirmar");
       confirmar.setAttribute("data-id", String(pedido.id_pedido));
+      if (cobro) confirmar.setAttribute("data-metodo", "efectivo_contra_entrega");
 
       const liberar = createEl("button", "btn btn-secondary btn-sm", "Cancelar / Liberar reserva");
       liberar.type = "button";
@@ -5005,6 +5246,10 @@ async function openOrderDetail(idPedido) {
       actions.appendChild(confirmar);
       actions.appendChild(liberar);
       body.appendChild(actions);
+
+      if (opts.openComprobante) {
+        showOrderTab("comprobante", { method: pagoMetodoFormValue(pedido) });
+      }
     }
   } catch (error) {
     if (state.openOrderId !== idPedido) return;
@@ -5018,8 +5263,1355 @@ async function openOrderDetail(idPedido) {
 
 function closeOrderModal() {
   document.getElementById("orderModal").classList.remove("active");
+  closeComprobanteLightbox();
+  clearPaymentImages();
   state.openOrderId = null;
+  state.comprobanteFormOrderId = null;
+  state.comprobanteMode = null;
+  state.comprobanteGallery = [];
+  state.comprobanteGalleryIndex = 0;
+  state.comprobanteSignedUrls = [];
+  state.paymentSaving = false;
+  setOrderTabUI("detalle");
+  const body = document.getElementById("ordComprobanteBody");
+  if (body) body.textContent = "";
 }
+
+function setOrderTabUI(tab) {
+  const active = tab === "comprobante" ? "comprobante" : "detalle";
+  state.orderTab = active;
+  const detallePanel = document.getElementById("ordPanelDetalle");
+  const comprobantePanel = document.getElementById("ordPanelComprobante");
+  if (detallePanel) detallePanel.style.display = active === "detalle" ? "" : "none";
+  if (comprobantePanel) comprobantePanel.style.display = active === "comprobante" ? "" : "none";
+  document.querySelectorAll("#orderModalTabs [data-order-tab]").forEach((btn) => {
+    const selected = btn.getAttribute("data-order-tab") === active;
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+  });
+  const modalBox = document.querySelector("#orderModal .order-modal-box");
+  if (modalBox) modalBox.scrollTop = 0;
+}
+
+function showOrderTab(tab, options) {
+  const target = tab === "comprobante" ? "comprobante" : "detalle";
+  setOrderTabUI(target);
+  if (target !== "comprobante") return;
+
+  const pedido = getOpenOrderPedido();
+  const cont = document.getElementById("ordComprobanteBody");
+  if (!pedido || !cont) return;
+
+  const comprobante = getComprobantePedido(pedido.id_pedido);
+  if (comprobante) {
+    renderComprobanteRecord(pedido, comprobante);
+    return;
+  }
+
+  if (pedido.estado === "pendiente_pago") {
+    const opts = options || {};
+    const existing = document.getElementById("comprobanteForm");
+    if (existing && state.comprobanteFormOrderId === String(pedido.id_pedido)) {
+      if (opts.method) {
+        const select = document.getElementById("compMetodo");
+        if (select) select.value = opts.method;
+        updateComprobanteMethodUI();
+      }
+      return;
+    }
+    renderComprobanteForm(pedido, opts.method);
+    return;
+  }
+
+  renderComprobanteEmpty();
+}
+
+function renderComprobanteEmpty() {
+  const cont = document.getElementById("ordComprobanteBody");
+  if (!cont) return;
+  cont.textContent = "";
+  cont.appendChild(createEl("p", "envio-vacio", "Este pedido no tiene comprobante de pago registrado."));
+}
+
+/* =========================================================
+   PEDIDOS - comprobante de pago (multi-imagen)
+   ========================================================= */
+
+let comprobanteImageSeq = 0;
+let backupRequestSeq = 0;
+
+function comprobanteIdValor(c) {
+  return c ? (c.id_comprobante || c.id || c.comprobante_id || null) : null;
+}
+
+function comprobanteFormatBytesCO(bytes) {
+  return formatBytes(bytes).replace(".", ",");
+}
+
+function clearPaymentImage() {
+  clearPaymentImages();
+}
+
+function clearPaymentImages() {
+  (state.paymentImages || []).forEach((item) => {
+    if (item && item.url) {
+      try { URL.revokeObjectURL(item.url); } catch (error) {}
+    }
+  });
+  state.paymentImages = [];
+  const list = document.getElementById("compImagesList");
+  if (list) list.textContent = "";
+  const preview = document.getElementById("compPreview");
+  if (preview) preview.textContent = "";
+  renderPaymentImages();
+}
+
+function comprobanteCupoDisponible() {
+  if (state.comprobanteMode !== "append") return COMPROBANTE_MAX_IMAGES;
+  const pedido = getOpenOrderPedido();
+  const comprobante = pedido ? getComprobantePedido(pedido.id_pedido) : null;
+  return Math.max(0, COMPROBANTE_MAX_IMAGES - comprobanteImagenesCount(comprobante));
+}
+
+function renderPaymentImages() {
+  const list = document.getElementById("compImagesList");
+  const count = document.getElementById("compImagesCount");
+  if (count) count.textContent = state.paymentImages.length + " / " + comprobanteCupoDisponible();
+  if (!list) return;
+
+  list.textContent = "";
+  state.paymentImages.forEach((item, index) => {
+    const row = createEl("div", "comp-image-item");
+
+    const thumb = createEl("img", "comp-image-thumb");
+    thumb.alt = item.name || ("Imagen " + (index + 1));
+    if (item.url) thumb.src = item.url;
+    row.appendChild(thumb);
+
+    const meta = createEl("div", "comp-image-meta");
+    meta.appendChild(createEl("div", "comp-image-name", item.name || ("Imagen " + (index + 1))));
+    const antes = item.originalSize !== null && item.originalSize !== undefined
+      ? comprobanteFormatBytesCO(item.originalSize)
+      : "-";
+    const despuesBytes = item.blob ? item.blob.size : item.size;
+    const despues = despuesBytes !== null && despuesBytes !== undefined
+      ? comprobanteFormatBytesCO(despuesBytes)
+      : "-";
+    meta.appendChild(createEl("div", "comp-image-size", antes + " \u2192 " + despues));
+
+    let statusText = "Lista para subir";
+    let statusClass = "";
+    if (item.status === "uploading") {
+      statusText = "Subiendo...";
+      statusClass = " up";
+    } else if (item.status === "uploaded") {
+      statusText = "Subida \u2713";
+      statusClass = " ok";
+    } else if (item.status === "error") {
+      statusText = item.error || "Error";
+      statusClass = " err";
+    }
+    meta.appendChild(createEl("div", "comp-image-status" + statusClass, statusText));
+    row.appendChild(meta);
+
+    const remove = createEl("button", "comp-image-remove", "Quitar");
+    remove.type = "button";
+    remove.setAttribute("data-comp-action", "remove-image");
+    remove.setAttribute("data-image-key", String(item.key));
+    remove.disabled = state.paymentSaving || item.status === "uploading";
+    row.appendChild(remove);
+
+    list.appendChild(row);
+  });
+}
+
+function buildComprobanteImagesGroup(esObligatoria) {
+  const group = createEl("div", "form-group");
+  group.id = "compImagenGroup";
+
+  const head = createEl("div", "comp-images-head");
+  const label = createEl("label", null, esObligatoria ? "Imágenes del comprobante *" : "Imágenes del comprobante (opcional)");
+  label.id = "compImagesLabel";
+  head.appendChild(label);
+  const count = createEl("span", "comp-images-count", "0 / " + comprobanteCupoDisponible());
+  count.id = "compImagesCount";
+  head.appendChild(count);
+  group.appendChild(head);
+
+  const dropzone = createEl("div", "comp-dropzone");
+  dropzone.id = "compDropzone";
+  dropzone.setAttribute("role", "button");
+  dropzone.setAttribute("tabindex", "0");
+  dropzone.setAttribute("data-comp-action", "pick-image");
+  dropzone.appendChild(createEl("span", "comp-drop-title", "Arrastra las imágenes, elige archivos o pega con Ctrl + V"));
+  dropzone.appendChild(createEl("span", "comp-drop-sub", "JPG, PNG o WebP"));
+
+  const fileInput = createEl("input");
+  fileInput.type = "file";
+  fileInput.id = "compImagenInput";
+  fileInput.accept = "image/jpeg,image/png,image/webp";
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  dropzone.appendChild(fileInput);
+  group.appendChild(dropzone);
+
+  const list = createEl("div", "comp-images-list");
+  list.id = "compImagesList";
+  group.appendChild(list);
+
+  const imagenError = createEl("span", "error-msg", esObligatoria ? "Agrega al menos una imagen del comprobante." : "");
+  imagenError.id = "compImagenError";
+  group.appendChild(imagenError);
+  group.appendChild(createEl("span", "field-help", "Hasta 10 imágenes. Formatos: JPG, PNG o WebP. Máximo 5 MB por imagen después de comprimir."));
+
+  return group;
+}
+
+
+function renderComprobanteRecord(pedido, comprobante) {
+  const cont = document.getElementById("ordComprobanteBody");
+  if (!cont) return;
+  cont.textContent = "";
+  state.comprobanteMode = null;
+  state.comprobanteGallery = [];
+  state.comprobanteGalleryIndex = 0;
+  state.comprobanteSignedUrls = [];
+
+  const metodo = comprobanteMetodoValor(comprobante);
+  const esEfectivo = isCashMetodo(metodo);
+  const wrap = createEl("div", "comp-record");
+  wrap.appendChild(createEl("h3", null, "Comprobante de pago"));
+
+  const grid = createEl("div", "comp-record-grid");
+  const add = (label, value) => {
+    const item = createEl("div", "comp-record-item");
+    item.appendChild(createEl("div", "od-label", label));
+    item.appendChild(createEl("div", "od-value", value));
+    grid.appendChild(item);
+  };
+  add("Método", metodoComprobanteLabel(metodo));
+  add(esEfectivo ? "Quién recibió el dinero" : "Quién realizó el pago", comprobantePagadorValor(comprobante) || "-");
+  const monto = comprobanteMontoValor(comprobante);
+  add("Monto", monto === null ? "-" : formatPrecio(monto));
+  add("Fecha y hora", fmtFecha(comprobanteFechaValor(comprobante)));
+  add(
+    "Registrado por",
+    comprobanteRegistradoPorValor(comprobante) || (state.user && state.user.email) || "-"
+  );
+  wrap.appendChild(grid);
+
+  const notaBox = createEl("div", "comp-record-note");
+  notaBox.appendChild(createEl("div", "od-label", "Nota"));
+  notaBox.appendChild(createEl("div", "od-value", comprobanteNotaValor(comprobante) || "Sin nota"));
+  wrap.appendChild(notaBox);
+
+  const paths = comprobanteImagenesValor(comprobante);
+  if (!paths.length) {
+    wrap.appendChild(createEl("p", "envio-vacio", "Sin imagen adjunta."));
+  } else {
+    const imageBox = createEl("div", "comp-record-image");
+    const imageHead = createEl("div", "comp-images-head");
+    imageHead.appendChild(createEl("div", "od-label", "Imágenes (" + paths.length + " de " + COMPROBANTE_MAX_IMAGES + ")"));
+    imageBox.appendChild(imageHead);
+
+    const hint = createEl("div", "field-help", "Cargando imágenes...");
+    imageBox.appendChild(hint);
+
+    const gallery = createEl("div", "comp-gallery");
+    gallery.id = "compGallery";
+    imageBox.appendChild(gallery);
+
+    const actions = createEl("div", "comp-gallery-actions");
+    const addMore = createEl("button", "btn btn-secondary btn-sm comp-add-more", "Agregar más imágenes");
+    addMore.type = "button";
+    addMore.setAttribute("data-comp-action", "add-more");
+    addMore.disabled = paths.length >= COMPROBANTE_MAX_IMAGES;
+    if (addMore.disabled) addMore.title = "Máximo 10 imágenes";
+    actions.appendChild(addMore);
+    imageBox.appendChild(actions);
+
+    wrap.appendChild(imageBox);
+    loadComprobanteGallery(paths, gallery, hint);
+  }
+
+  cont.appendChild(wrap);
+}
+
+async function loadComprobanteGallery(paths, gallery, hint) {
+  state.comprobanteGallery = paths.slice();
+  state.comprobanteSignedUrls = [];
+  state.comprobanteGalleryIndex = 0;
+
+  try {
+    const storage = getSupabase().storage.from(COMPROBANTE_BUCKET);
+    let entries = [];
+
+    if (typeof storage.createSignedUrls === "function") {
+      const { data, error } = await storage.createSignedUrls(paths, 300);
+      if (error) throw error;
+      entries = (Array.isArray(data) ? data : []).map((entry, index) => ({
+        path: (entry && entry.path) || paths[index],
+        signedUrl: entry && entry.signedUrl,
+        error: entry && entry.error
+      }));
+    } else {
+      entries = await Promise.all(paths.map(async (path) => {
+        try {
+          const { data, error } = await storage.createSignedUrl(path, 300);
+          if (error) throw error;
+          return { path, signedUrl: data && data.signedUrl };
+        } catch (error) {
+          return { path, error };
+        }
+      }));
+    }
+
+    const valid = entries.filter((entry) => entry && entry.signedUrl);
+    if (!gallery.isConnected) return;
+    if (!valid.length) throw new Error("No se pudieron generar los enlaces de las imágenes.");
+
+    state.comprobanteGallery = valid.map((entry) => entry.path);
+    state.comprobanteSignedUrls = valid;
+    gallery.textContent = "";
+    valid.forEach((entry, index) => {
+      const btn = createEl("button", "comp-gallery-item");
+      btn.type = "button";
+      btn.setAttribute("data-comp-action", "view-image");
+      btn.setAttribute("data-index", String(index));
+      btn.title = "Ver imagen " + (index + 1);
+      const img = createEl("img");
+      img.src = entry.signedUrl;
+      img.alt = "Comprobante " + (index + 1);
+      btn.appendChild(img);
+      gallery.appendChild(btn);
+    });
+    hint.textContent = valid.length + (valid.length === 1 ? " imagen disponible." : " imágenes disponibles.") +
+      " Toca una imagen para verla en grande.";
+    hint.classList.remove("is-error");
+  } catch (error) {
+    if (!hint.isConnected) return;
+    hint.classList.add("is-error");
+    hint.textContent = supabaseErrorMessage(error, "No se pudieron cargar las imágenes del comprobante.");
+  }
+}
+
+function showComprobanteLightboxIndex() {
+  const entries = state.comprobanteSignedUrls || [];
+  if (!entries.length) return;
+  let index = Number(state.comprobanteGalleryIndex) || 0;
+  if (index < 0) index = 0;
+  if (index >= entries.length) index = entries.length - 1;
+  state.comprobanteGalleryIndex = index;
+
+  const entry = entries[index];
+  const img = document.getElementById("comprobanteLightboxImg");
+  if (!img || !entry || !entry.signedUrl) return;
+  img.src = entry.signedUrl;
+
+  const counter = document.getElementById("comprobanteLightboxCounter");
+  if (counter) counter.textContent = (index + 1) + " / " + entries.length;
+
+  const mostrar = entries.length > 1;
+  const prev = document.getElementById("comprobanteLightboxPrev");
+  const next = document.getElementById("comprobanteLightboxNext");
+  if (prev) prev.style.display = mostrar ? "" : "none";
+  if (next) next.style.display = mostrar ? "" : "none";
+}
+
+function openComprobanteLightbox(index) {
+  const overlay = document.getElementById("comprobanteLightbox");
+  if (!overlay || !state.comprobanteSignedUrls.length) return;
+  state.comprobanteGalleryIndex = Number(index) || 0;
+  showComprobanteLightboxIndex();
+  overlay.classList.add("active");
+}
+
+function moveComprobanteLightbox(delta) {
+  const entries = state.comprobanteSignedUrls || [];
+  if (entries.length < 2) return;
+  let index = (Number(state.comprobanteGalleryIndex) || 0) + delta;
+  if (index < 0) index = entries.length - 1;
+  if (index >= entries.length) index = 0;
+  state.comprobanteGalleryIndex = index;
+  showComprobanteLightboxIndex();
+}
+
+function closeComprobanteLightbox() {
+  const overlay = document.getElementById("comprobanteLightbox");
+  const img = document.getElementById("comprobanteLightboxImg");
+  const counter = document.getElementById("comprobanteLightboxCounter");
+  if (overlay) overlay.classList.remove("active");
+  if (img) img.removeAttribute("src");
+  if (counter) counter.textContent = "";
+  state.comprobanteGalleryIndex = 0;
+}
+
+function setComprobanteFieldError(inputId, message) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const group = input.closest(".form-group");
+  if (!group) return;
+  group.classList.add("error");
+  const errorEl = group.querySelector(".error-msg");
+  if (errorEl && message) errorEl.textContent = message;
+}
+
+function setComprobanteImageError(message) {
+  const group = document.getElementById("compImagenGroup");
+  if (!group) return;
+  group.classList.add("error");
+  const errorEl = document.getElementById("compImagenError");
+  if (errorEl && message) errorEl.textContent = message;
+}
+
+function resetComprobanteErrors() {
+  const form = document.getElementById("comprobanteForm");
+  if (!form) return;
+  form.querySelectorAll(".form-group").forEach((group) => group.classList.remove("error"));
+  const formError = document.getElementById("compFormError");
+  if (formError) {
+    formError.textContent = "";
+    formError.classList.remove("visible");
+  }
+}
+
+function showComprobanteFormError(message) {
+  const formError = document.getElementById("compFormError");
+  if (!formError) return;
+  formError.textContent = message;
+  formError.classList.add("visible");
+}
+
+function renderComprobanteForm(pedido, metodoOverride) {
+  const cont = document.getElementById("ordComprobanteBody");
+  if (!cont) return;
+  clearPaymentImages();
+  state.comprobanteMode = "create";
+  state.comprobanteFormOrderId = String(pedido.id_pedido);
+  cont.textContent = "";
+
+  const cliente = getCliente(pedido);
+  const form = createEl("form", "comprobante-form");
+  form.id = "comprobanteForm";
+  form.setAttribute("novalidate", "novalidate");
+
+  let group = createEl("div", "form-group");
+  const metodoLabel = createEl("label", null, "Método de pago *");
+  metodoLabel.setAttribute("for", "compMetodo");
+  group.appendChild(metodoLabel);
+  const metodoSelect = createEl("select");
+  metodoSelect.id = "compMetodo";
+  COMPROBANTE_METODOS.forEach((metodo) => {
+    const option = createEl("option", null, metodo.label);
+    option.value = metodo.value;
+    metodoSelect.appendChild(option);
+  });
+  const inicial = metodoOverride || pagoMetodoFormValue(pedido);
+  metodoSelect.value = COMPROBANTE_METODOS.some((m) => m.value === inicial) ? inicial : "transferencia";
+  group.appendChild(metodoSelect);
+  group.appendChild(createEl("span", "error-msg", "Selecciona un método de pago."));
+  form.appendChild(group);
+
+  form.appendChild(buildComprobanteImagesGroup(!isCashMetodo(metodoSelect.value)));
+
+  group = createEl("div", "form-group");
+  const pagadorLabel = createEl("label", null, "Quién realizó el pago *");
+  pagadorLabel.id = "compPagadorLabel";
+  pagadorLabel.setAttribute("for", "compPagador");
+  group.appendChild(pagadorLabel);
+  const pagadorInput = createEl("input");
+  pagadorInput.type = "text";
+  pagadorInput.id = "compPagador";
+  pagadorInput.maxLength = 120;
+  pagadorInput.value = (cliente && cliente.nombre) || "";
+  group.appendChild(pagadorInput);
+  group.appendChild(createEl("span", "error-msg", "Escribe entre 2 y 120 caracteres."));
+  form.appendChild(group);
+
+  group = createEl("div", "form-group");
+  const fechaLabel = createEl("label", null, "Fecha y hora del pago *");
+  fechaLabel.setAttribute("for", "compFecha");
+  group.appendChild(fechaLabel);
+  const fechaInput = createEl("input");
+  fechaInput.type = "datetime-local";
+  fechaInput.id = "compFecha";
+  fechaInput.value = nowBogotaInputValue();
+  group.appendChild(fechaInput);
+  group.appendChild(createEl("span", "error-msg", "Ingresa la fecha y hora del pago."));
+  form.appendChild(group);
+
+  group = createEl("div", "form-group");
+  const montoLabel = createEl("label", null, "Monto recibido *");
+  montoLabel.setAttribute("for", "compMonto");
+  group.appendChild(montoLabel);
+  const montoInput = createEl("input");
+  montoInput.type = "number";
+  montoInput.id = "compMonto";
+  montoInput.min = "0";
+  montoInput.step = "any";
+  montoInput.value = pedido.total !== null && pedido.total !== undefined ? String(pedido.total) : "";
+  group.appendChild(montoInput);
+  const warning = createEl("div", "comp-warning");
+  warning.id = "compMontoWarning";
+  warning.hidden = true;
+  group.appendChild(warning);
+  group.appendChild(createEl("span", "error-msg", "Ingresa el monto recibido."));
+  form.appendChild(group);
+
+  group = createEl("div", "form-group");
+  const notaLabel = createEl("label", null, "Nota (opcional)");
+  notaLabel.setAttribute("for", "compNota");
+  group.appendChild(notaLabel);
+  const notaInput = createEl("textarea");
+  notaInput.id = "compNota";
+  notaInput.maxLength = 500;
+  notaInput.rows = 3;
+  group.appendChild(notaInput);
+  const notaCounter = createEl("div", "comp-counter", "0 / 500");
+  notaCounter.id = "compNotaCounter";
+  group.appendChild(notaCounter);
+  group.appendChild(createEl("span", "error-msg", "La nota no puede superar 500 caracteres."));
+  form.appendChild(group);
+
+  form.appendChild(createEl("p", "comp-help", "Al confirmar se descuenta el stock reservado"));
+
+  const formError = createEl("div", "modal-error");
+  formError.id = "compFormError";
+  formError.setAttribute("role", "alert");
+  form.appendChild(formError);
+
+  const actions = createEl("div", "modal-actions");
+  const cancel = createEl("button", "btn btn-secondary", "Cancelar");
+  cancel.type = "button";
+  cancel.setAttribute("data-comp-action", "cancel");
+  const submit = createEl("button", "btn btn-primary", "Guardar comprobante y confirmar pago");
+  submit.type = "submit";
+  submit.id = "compSubmitBtn";
+  actions.appendChild(cancel);
+  actions.appendChild(submit);
+  form.appendChild(actions);
+
+  cont.appendChild(form);
+  updateComprobanteMethodUI();
+  updateMontoWarning();
+  updateNotaCounter();
+  renderPaymentImages();
+}
+
+function renderComprobanteAppendForm(pedido, comprobante) {
+  const cont = document.getElementById("ordComprobanteBody");
+  if (!cont) return;
+  clearPaymentImages();
+  state.comprobanteMode = "append";
+  state.comprobanteFormOrderId = String(pedido.id_pedido);
+  cont.textContent = "";
+
+  const form = createEl("form", "comprobante-form");
+  form.id = "comprobanteForm";
+  form.setAttribute("novalidate", "novalidate");
+
+  form.appendChild(createEl("h3", null, "Agregar más imágenes"));
+  const existentes = comprobanteImagenesCount(comprobante);
+  form.appendChild(createEl(
+    "p",
+    "field-help",
+    "Este comprobante ya tiene " + existentes + " " + (existentes === 1 ? "imagen" : "imágenes") +
+    ". Puedes agregar hasta " + Math.max(0, COMPROBANTE_MAX_IMAGES - existentes) + " más."
+  ));
+
+  form.appendChild(buildComprobanteImagesGroup(true));
+
+  const formError = createEl("div", "modal-error");
+  formError.id = "compFormError";
+  formError.setAttribute("role", "alert");
+  form.appendChild(formError);
+
+  const actions = createEl("div", "modal-actions");
+  const cancel = createEl("button", "btn btn-secondary", "Volver");
+  cancel.type = "button";
+  cancel.setAttribute("data-comp-action", "back-record");
+  const submit = createEl("button", "btn btn-primary", "Guardar imágenes");
+  submit.type = "submit";
+  submit.id = "compSubmitBtn";
+  actions.appendChild(cancel);
+  actions.appendChild(submit);
+  form.appendChild(actions);
+
+  cont.appendChild(form);
+  renderPaymentImages();
+}
+
+function updateComprobanteMethodUI() {
+  const select = document.getElementById("compMetodo");
+  if (!select) return;
+  const esEfectivo = isCashMetodo(select.value);
+  const label = document.getElementById("compPagadorLabel");
+  if (label) {
+    label.textContent = esEfectivo ? "Quién recibió el dinero *" : "Quién realizó el pago *";
+  }
+  const imagesLabel = document.getElementById("compImagesLabel");
+  if (imagesLabel) {
+    imagesLabel.textContent = esEfectivo
+      ? "Imágenes del comprobante (opcional)"
+      : "Imágenes del comprobante *";
+  }
+  const imagesError = document.getElementById("compImagenError");
+  if (imagesError) {
+    imagesError.textContent = esEfectivo ? "" : "Agrega al menos una imagen del comprobante.";
+  }
+  const group = document.getElementById("compImagenGroup");
+  if (group && esEfectivo) group.classList.remove("error");
+}
+
+function updateMontoWarning() {
+  const input = document.getElementById("compMonto");
+  const warning = document.getElementById("compMontoWarning");
+  if (!input || !warning) return;
+  const pedido = getOpenOrderPedido();
+  const total = pedido ? Number(pedido.total) : NaN;
+  const monto = Number(input.value);
+  const mostrar = input.value !== "" && isFinite(monto) && isFinite(total) && monto !== total;
+  warning.hidden = !mostrar;
+  warning.textContent = mostrar
+    ? "El monto no coincide con el total del pedido (" + formatPrecio(total) + ")"
+    : "";
+}
+
+function updateNotaCounter() {
+  const input = document.getElementById("compNota");
+  const counter = document.getElementById("compNotaCounter");
+  if (!input || !counter) return;
+  counter.textContent = input.value.length + " / 500";
+}
+
+function validateComprobanteImageSelection(esEfectivo) {
+  if (!esEfectivo && !state.paymentImages.length) {
+    setComprobanteImageError("Agrega al menos una imagen del comprobante.");
+    return false;
+  }
+  if (state.paymentImages.length > comprobanteCupoDisponible()) {
+    setComprobanteImageError("Máximo 10 imágenes");
+    return false;
+  }
+  return true;
+}
+
+function validateComprobanteForm() {
+  resetComprobanteErrors();
+  const pedido = getOpenOrderPedido();
+  if (!pedido) return { ok: false };
+
+  if (state.comprobanteMode === "append") {
+    if (!validateComprobanteImageSelection(false)) return { ok: false };
+    return { ok: true, esEfectivo: false, metodo: "", pagador: "", fechaIso: null, monto: null, nota: "" };
+  }
+
+  const metodo = document.getElementById("compMetodo")?.value || "";
+  const esEfectivo = isCashMetodo(metodo);
+  let ok = true;
+
+  if (!COMPROBANTE_METODOS.some((m) => m.value === metodo)) {
+    setComprobanteFieldError("compMetodo", "Selecciona un método de pago.");
+    ok = false;
+  }
+
+  if (!validateComprobanteImageSelection(esEfectivo)) {
+    ok = false;
+  }
+
+  const pagador = (document.getElementById("compPagador")?.value || "").trim();
+  if (pagador.length < 2 || pagador.length > 120) {
+    setComprobanteFieldError("compPagador", "Escribe entre 2 y 120 caracteres.");
+    ok = false;
+  }
+
+  const fechaInput = document.getElementById("compFecha");
+  const fechaIso = bogotaLocalToIso(fechaInput ? fechaInput.value : "");
+  if (!fechaIso) {
+    setComprobanteFieldError("compFecha", "Ingresa la fecha y hora del pago.");
+    ok = false;
+  } else {
+    const fechaMs = Date.parse(fechaIso);
+    if (isNaN(fechaMs)) {
+      setComprobanteFieldError("compFecha", "Ingresa una fecha y hora válidas.");
+      ok = false;
+    } else if (fechaMs > Date.now() + 5 * 60 * 1000) {
+      setComprobanteFieldError("compFecha", "La fecha no puede ser futura.");
+      ok = false;
+    }
+  }
+
+  const montoInput = document.getElementById("compMonto");
+  const montoRaw = montoInput ? montoInput.value : "";
+  const monto = Number(montoRaw);
+  if (montoRaw === "" || !isFinite(monto) || monto < 0) {
+    setComprobanteFieldError("compMonto", "Ingresa el monto recibido.");
+    ok = false;
+  }
+
+  const nota = (document.getElementById("compNota")?.value || "").trim();
+  if (nota.length > 500) {
+    setComprobanteFieldError("compNota", "La nota no puede superar 500 caracteres.");
+    ok = false;
+  }
+
+  if (!ok) return { ok: false };
+  return { ok: true, metodo, pagador, fechaIso, monto, nota, esEfectivo };
+}
+
+function compressComprobanteImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (!width || !height) {
+        reject(new Error("No se pudo leer la imagen."));
+        return;
+      }
+      const scale = Math.min(1, COMPROBANTE_MAX_WIDTH / width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("No se pudo procesar la imagen."));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("No se pudo comprimir la imagen."));
+        },
+        "image/webp",
+        COMPROBANTE_QUALITY
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo leer la imagen."));
+    };
+    img.src = url;
+  });
+}
+
+async function handleComprobanteImageFiles(files) {
+  const incoming = Array.from(files || []).filter(Boolean);
+  if (!incoming.length) return;
+
+  const group = document.getElementById("compImagenGroup");
+  if (group) group.classList.remove("error");
+
+  for (const file of incoming) {
+    if (state.paymentImages.length >= comprobanteCupoDisponible()) {
+      setComprobanteImageError("Máximo 10 imágenes");
+      break;
+    }
+
+    const type = String(file.type || "").toLowerCase();
+    const name = String(file.name || "");
+    const permitido =
+      /^image\/(jpeg|jpg|pjpeg|png|webp)$/i.test(type) ||
+      (!type && /\.(jpe?g|png|webp)$/i.test(name));
+    if (!permitido) {
+      setComprobanteImageError("Usa imágenes en JPG, PNG o WebP.");
+      continue;
+    }
+
+    try {
+      const blob = await compressComprobanteImage(file);
+      if (blob.size > COMPROBANTE_MAX_BYTES) {
+        setComprobanteImageError("La imagen supera los 5 MB. Usa una imagen más liviana.");
+        continue;
+      }
+      if (state.paymentImages.length >= comprobanteCupoDisponible()) {
+        setComprobanteImageError("Máximo 10 imágenes");
+        break;
+      }
+
+      comprobanteImageSeq += 1;
+      state.paymentImages.push({
+        key: "img-" + comprobanteImageSeq,
+        name: name || ("Imagen " + comprobanteImageSeq),
+        originalSize: file.size,
+        size: blob.size,
+        blob,
+        url: URL.createObjectURL(blob),
+        status: "ready",
+        path: null,
+        error: ""
+      });
+      renderPaymentImages();
+    } catch (error) {
+      setComprobanteImageError("No se pudo procesar la imagen. Intenta con otra.");
+    }
+  }
+}
+
+function handleComprobanteImageFile(file) {
+  if (file) handleComprobanteImageFiles([file]);
+}
+
+function removePaymentImage(key) {
+  const index = state.paymentImages.findIndex((item) => String(item.key) === String(key));
+  if (index < 0) return;
+  const item = state.paymentImages[index];
+  if (item && item.url) {
+    try { URL.revokeObjectURL(item.url); } catch (error) {}
+  }
+  state.paymentImages.splice(index, 1);
+  renderPaymentImages();
+}
+
+async function uploadPaymentImages(items, idPedido) {
+  const sb = getSupabase();
+  const base = Date.now();
+  const pending = items.filter((item) => item.status !== "uploaded" && item.blob);
+  for (let i = 0; i < pending.length; i += 3) {
+    const batch = pending.slice(i, i + 3);
+    await Promise.all(batch.map(async (item) => {
+      const index = state.paymentImages.indexOf(item);
+      item.status = "uploading";
+      item.error = "";
+      renderPaymentImages();
+
+      const path = String(idPedido) + "/" + base + "-" + (index + 1) + ".webp";
+      try {
+        const { error } = await sb
+          .storage
+          .from(COMPROBANTE_BUCKET)
+          .upload(path, item.blob, { contentType: "image/webp", upsert: false });
+        if (error) throw error;
+        item.status = "uploaded";
+        item.path = path;
+      } catch (error) {
+        item.status = "error";
+        item.path = null;
+        item.error = supabaseErrorMessage(error, "Error al subir");
+      }
+      renderPaymentImages();
+    }));
+  }
+}
+
+async function handleComprobanteSubmit() {
+  if (state.paymentSaving) return;
+  const pedido = getOpenOrderPedido();
+  if (!pedido) return;
+
+  const esAppend = state.comprobanteMode === "append";
+  if (!esAppend && pedido.estado !== "pendiente_pago") {
+    showToast("Este pedido ya no está pendiente de pago.", "error");
+    return;
+  }
+
+  const datos = validateComprobanteForm();
+  if (!datos.ok) return;
+
+  const btn = document.getElementById("compSubmitBtn");
+  state.paymentSaving = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = esAppend ? "Subiendo imágenes..." : "Guardando comprobante...";
+  }
+
+  try {
+    const sb = getSupabase();
+    await uploadPaymentImages(state.paymentImages, pedido.id_pedido);
+
+    const fallidas = state.paymentImages.filter((item) => item.status === "error");
+    if (fallidas.length) {
+      showComprobanteFormError(
+        "No se pudieron subir todas las imágenes (" + fallidas.length + "). " +
+        "Vuelve a intentarlo; las que ya dicen Subida ✓ no se suben otra vez."
+      );
+      return;
+    }
+
+    const paths = state.paymentImages.map((item) => item.path).filter(Boolean);
+
+    if (esAppend) {
+      const comprobante = getComprobantePedido(pedido.id_pedido);
+      const idComprobante = comprobanteIdValor(comprobante);
+      if (!idComprobante) throw new Error("No se encontró el comprobante para agregar las imágenes.");
+
+      const { error } = await sb.rpc("agregar_imagenes_comprobante", {
+        p_id_comprobante: Number(idComprobante),
+        p_imagenes: paths
+      });
+      if (error) throw new Error(supabaseErrorMessage(error, "No se pudieron agregar las imágenes."));
+
+      state.comprobanteMode = null;
+      state.backup.summary = null;
+      clearPaymentImages();
+      await loadOrders();
+      showOrderTab("comprobante");
+      if (state.view === "pedidos") refreshBackupSummary();
+      showToast("Imágenes agregadas al comprobante ✓.", "success");
+      return;
+    }
+
+    const { error } = await sb.rpc("confirmar_pago_con_comprobante", {
+      p_id_pedido: Number(pedido.id_pedido),
+      p_metodo: datos.metodo,
+      p_pagador: datos.pagador,
+      p_monto: datos.monto,
+      p_fecha: datos.fechaIso,
+      p_imagenes: paths,
+      p_nota: datos.nota || null
+    });
+
+    if (error) {
+      if (String(error.code || "") === "23505") {
+        throw new Error("Este pedido ya tiene un comprobante");
+      }
+      throw new Error(supabaseErrorMessage(error, "No se pudo confirmar el pago."));
+    }
+
+    if (datos.metodo === "efectivo_contra_entrega") {
+      const envio = getEnvio(pedido);
+      if (envio && envio.estado !== "entregado") {
+        await updateEnvioEstado(pedido.id_pedido, { value: "entregado", disabled: false });
+      }
+    }
+
+    state.backup.summary = null;
+    closeOrderModal();
+    showToast("Comprobante guardado ✓. Ya puedes borrar los originales de tu computador.", "success");
+    await loadOrders();
+    if (state.view === "pedidos") refreshBackupSummary();
+  } catch (error) {
+    const mensaje = supabaseErrorMessage(error, "No se pudo confirmar el pago.");
+    showComprobanteFormError(mensaje);
+    showToast(mensaje, "error", "Error al confirmar el pago");
+  } finally {
+    state.paymentSaving = false;
+    if (btn && btn.isConnected) {
+      const hayErrores = state.paymentImages.some((item) => item.status === "error");
+      btn.disabled = false;
+      btn.textContent = hayErrores
+        ? "Reintentar imágenes fallidas"
+        : (esAppend ? "Guardar imágenes" : "Guardar comprobante y confirmar pago");
+    }
+  }
+}
+
+function startComprobanteAppend(pedido, comprobante) {
+  const total = comprobanteImagenesCount(comprobante);
+  if (total >= COMPROBANTE_MAX_IMAGES) {
+    showToast("Máximo 10 imágenes", "info");
+    return;
+  }
+  renderComprobanteAppendForm(pedido, comprobante);
+}
+
+function handleComprobanteAction(element) {
+  const action = element.getAttribute("data-comp-action");
+  if (action === "pick-image") {
+    const input = document.getElementById("compImagenInput");
+    if (input) input.click();
+  } else if (action === "cancel") {
+    showOrderTab("detalle");
+  } else if (action === "back-record") {
+    state.comprobanteMode = null;
+    clearPaymentImages();
+    showOrderTab("comprobante");
+  } else if (action === "view-image") {
+    openComprobanteLightbox(Number(element.getAttribute("data-index") || 0));
+  } else if (action === "remove-image") {
+    removePaymentImage(element.getAttribute("data-image-key"));
+  } else if (action === "add-more") {
+    const pedido = getOpenOrderPedido();
+    const comprobante = pedido ? getComprobantePedido(pedido.id_pedido) : null;
+    if (pedido && comprobante) startComprobanteAppend(pedido, comprobante);
+  }
+}
+
+function handleOrderModalChange(event) {
+  const target = event.target;
+  if (target.id === "compMetodo") {
+    updateComprobanteMethodUI();
+  } else if (target.id === "compImagenInput") {
+    const files = target.files ? Array.from(target.files) : [];
+    if (files.length) handleComprobanteImageFiles(files);
+    target.value = "";
+  }
+}
+
+function handleOrderModalInput(event) {
+  if (event.target.id === "compMonto") updateMontoWarning();
+  if (event.target.id === "compNota") updateNotaCounter();
+}
+
+function handleOrderModalSubmit(event) {
+  if (event.target.id !== "comprobanteForm") return;
+  event.preventDefault();
+  handleComprobanteSubmit();
+}
+
+function handleComprobanteDragOver(event) {
+  if (!event.target.closest("#compDropzone")) return;
+  event.preventDefault();
+  const dropzone = document.getElementById("compDropzone");
+  if (dropzone) dropzone.classList.add("is-dragging");
+}
+
+function handleComprobanteDragLeave(event) {
+  if (!event.target.closest("#compDropzone")) return;
+  const dropzone = document.getElementById("compDropzone");
+  if (dropzone) dropzone.classList.remove("is-dragging");
+}
+
+function handleComprobanteDrop(event) {
+  if (!event.target.closest("#compDropzone")) return;
+  event.preventDefault();
+  const dropzone = document.getElementById("compDropzone");
+  if (dropzone) dropzone.classList.remove("is-dragging");
+  const files = event.dataTransfer && event.dataTransfer.files
+    ? Array.from(event.dataTransfer.files)
+    : [];
+  if (files.length) handleComprobanteImageFiles(files);
+}
+
+function handleComprobantePaste(event) {
+  const panel = document.getElementById("ordPanelComprobante");
+  if (!panel || panel.style.display === "none") return;
+  const form = document.getElementById("comprobanteForm");
+  if (!form) return;
+
+  const items = (event.clipboardData && event.clipboardData.items) || [];
+  const files = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.type && item.type.indexOf("image/") === 0) {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  if (files.length) {
+    event.preventDefault();
+    handleComprobanteImageFiles(files);
+  }
+}
+
+/* =========================================================
+   RESPALDO DE COMPROBANTES
+   ========================================================= */
+
+function backupTodayValue() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const map = {};
+  parts.forEach((part) => { map[part.type] = part.value; });
+  return map.year + "-" + map.month + "-" + map.day;
+}
+
+function initBackupDates() {
+  const hoy = backupTodayValue();
+  const desde = document.getElementById("backupDesde");
+  const hasta = document.getElementById("backupHasta");
+  if (desde && !desde.value) desde.value = hoy.slice(0, 8) + "01";
+  if (hasta && !hasta.value) hasta.value = hoy;
+}
+
+function setBackupSummary(message) {
+  const el = document.getElementById("backupSummary");
+  if (el) el.textContent = message;
+}
+
+function setBackupProgress(message) {
+  const el = document.getElementById("backupProgress");
+  if (el) el.textContent = message || "";
+}
+
+function setBackupError(message) {
+  const el = document.getElementById("backupError");
+  if (!el) return;
+  el.textContent = message || "";
+  el.classList.toggle("visible", !!message);
+}
+
+function readBackupRange() {
+  const desde = (document.getElementById("backupDesde")?.value || "").trim();
+  const hasta = (document.getElementById("backupHasta")?.value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+    return { ok: false, message: "Selecciona las fechas Desde y Hasta." };
+  }
+  if (desde > hasta) {
+    return { ok: false, message: "La fecha Desde no puede ser mayor que la fecha Hasta." };
+  }
+  return {
+    ok: true,
+    desde,
+    hasta,
+    start: desde + "T00:00:00-05:00",
+    end: hasta + "T23:59:59-05:00"
+  };
+}
+
+function backupReferencia(comprobante) {
+  const relacion = firstRel(comprobante && comprobante.pedidos);
+  if (relacion && relacion.referencia) return String(relacion.referencia);
+  if (comprobante && comprobante.referencia) return String(comprobante.referencia);
+  const id = comprobante ? comprobante.id_pedido : null;
+  const pedido = state.orders.find((p) => String(p.id_pedido) === String(id));
+  return (pedido && pedido.referencia) || ("pedido-" + String(id || "sin-id"));
+}
+
+function backupMonthBogota(fecha) {
+  const date = new Date(fecha);
+  if (!isNaN(date.getTime())) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Bogota",
+      year: "numeric",
+      month: "2-digit"
+    }).formatToParts(date);
+    const map = {};
+    parts.forEach((part) => { map[part.type] = part.value; });
+    return map.year + "-" + map.month;
+  }
+  const raw = String(fecha || "").slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(raw) ? raw : backupTodayValue().slice(0, 7);
+}
+
+function safeZipSegment(value, fallback) {
+  const clean = String(value || "")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .replace(/\s+/g, " ")
+    .replace(/^\.+$/, "");
+  return clean || fallback || "sin-dato";
+}
+
+function csvCell(value) {
+  return '"' + String(value === null || value === undefined ? "" : value).replace(/"/g, '""') + '"';
+}
+
+function buildBackupCsv(items) {
+  const rows = [];
+  rows.push([
+    "Fecha y hora (Colombia)",
+    "ID pedido",
+    "Referencia",
+    "Método",
+    "Quién pagó o recibió",
+    "Monto",
+    "Cantidad de imágenes",
+    "Nota"
+  ]);
+  items.forEach((comprobante) => {
+    const monto = comprobanteMontoValor(comprobante);
+    rows.push([
+      fmtFechaCO(comprobanteFechaValor(comprobante)),
+      comprobante.id_pedido,
+      backupReferencia(comprobante),
+      metodoComprobanteLabel(comprobanteMetodoValor(comprobante)),
+      comprobantePagadorValor(comprobante),
+      monto === null ? "" : monto,
+      comprobanteImagenesCount(comprobante),
+      comprobanteNotaValor(comprobante)
+    ]);
+  });
+  return "\uFEFF" + rows.map((row) => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
+}
+
+async function queryBackupComprobantes(range) {
+  const sb = getSupabase();
+  const pageSize = 1000;
+  let offset = 0;
+  const items = [];
+
+  while (true) {
+    const run = (select) => sb
+      .from("comprobantes_pago")
+      .select(select)
+      .eq("anulado", false)
+      .gte("fecha_pago", range.start)
+      .lte("fecha_pago", range.end)
+      .order("fecha_pago", { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    let { data, error } = await run("*, pedidos ( referencia )");
+    if (error) {
+      const fallback = await run("*");
+      if (fallback.error) throw fallback.error;
+      data = fallback.data;
+    }
+
+    const rows = Array.isArray(data) ? data : [];
+    items.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += rows.length;
+    if (offset > 50000) break;
+  }
+
+  return items;
+}
+
+async function refreshBackupSummary() {
+  const range = readBackupRange();
+  if (!range.ok) {
+    state.backup.summary = null;
+    setBackupSummary("Selecciona un rango para ver el resumen.");
+    setBackupError(range.message);
+    return null;
+  }
+
+  const requestId = ++backupRequestSeq;
+  state.backup.loading = true;
+  setBackupError("");
+  setBackupSummary("Consultando comprobantes...");
+
+  try {
+    const items = await queryBackupComprobantes(range);
+    if (requestId !== backupRequestSeq) return null;
+    const imagenes = items.reduce((total, comprobante) => total + comprobanteImagenesCount(comprobante), 0);
+    const summary = { desde: range.desde, hasta: range.hasta, items, comprobantes: items.length, imagenes };
+    state.backup.summary = summary;
+    setBackupSummary(items.length + " comprobantes, " + imagenes + " imágenes");
+    return summary;
+  } catch (error) {
+    if (requestId !== backupRequestSeq) return null;
+    state.backup.summary = null;
+    setBackupSummary("No se pudo consultar el rango.");
+    setBackupError(translateError(error, "No se pudieron consultar los comprobantes"));
+    return null;
+  } finally {
+    if (requestId === backupRequestSeq) state.backup.loading = false;
+  }
+}
+
+async function downloadBackupComprobantes() {
+  if (state.backup.downloading) return;
+
+  const range = readBackupRange();
+  if (!range.ok) {
+    setBackupError(range.message);
+    return;
+  }
+  if (!window.JSZip) {
+    setBackupError("No se pudo cargar JSZip. Revisa la conexión e inténtalo de nuevo.");
+    return;
+  }
+
+  const btn = document.getElementById("backupDownloadBtn");
+  const desdeEl = document.getElementById("backupDesde");
+  const hastaEl = document.getElementById("backupHasta");
+  state.backup.downloading = true;
+  if (btn) btn.disabled = true;
+  if (desdeEl) desdeEl.disabled = true;
+  if (hastaEl) hastaEl.disabled = true;
+  setBackupError("");
+  setBackupProgress("Consultando comprobantes...");
+
+  try {
+    const summary = await refreshBackupSummary();
+    if (!summary) return;
+    if (summary.imagenes > 300) {
+      const message = "Son muchas imágenes; elige un rango más corto";
+      setBackupError(message);
+      setBackupProgress("");
+      showToast(message, "error", "Rango demasiado amplio");
+      return;
+    }
+    if (!summary.comprobantes) {
+      setBackupProgress("No hay comprobantes en este rango.");
+      return;
+    }
+
+    const entries = [];
+    summary.items.forEach((comprobante) => {
+      const idPedido = comprobante.id_pedido;
+      const referencia = backupReferencia(comprobante);
+      const folder = backupMonthBogota(comprobanteFechaValor(comprobante)) +
+        "/pedido-" + safeZipSegment(idPedido, "sin-id") + "_" + safeZipSegment(referencia, "sin-referencia");
+      comprobanteImagenesValor(comprobante).forEach((path, index) => {
+        entries.push({ path, folder, fileName: (index + 1) + ".webp" });
+      });
+    });
+
+    const zip = new window.JSZip();
+    const failed = [];
+    let done = 0;
+    const total = entries.length;
+
+    for (let i = 0; i < entries.length; i += 4) {
+      const batch = entries.slice(i, i + 4);
+      await Promise.all(batch.map(async (entry) => {
+        try {
+          const { data, error } = await getSupabase()
+            .storage
+            .from(COMPROBANTE_BUCKET)
+            .download(entry.path);
+          if (error) throw error;
+          if (!data) throw new Error("Archivo vacío");
+          zip.file(entry.folder + "/" + entry.fileName, data);
+        } catch (error) {
+          failed.push(entry.path + " (" + supabaseErrorMessage(error, "No se pudo descargar") + ")");
+        } finally {
+          done += 1;
+          setBackupProgress("Descargando " + done + " de " + total + "...");
+        }
+      }));
+    }
+
+    zip.file("resumen.csv", buildBackupCsv(summary.items));
+    if (failed.length) {
+      zip.file(
+        "errores.txt",
+        "\uFEFF" + "No se pudieron incluir estas imágenes:\r\n\r\n" + failed.join("\r\n") + "\r\n"
+      );
+    }
+
+    setBackupProgress("Empaquetando ZIP...");
+    const blob = await zip.generateAsync(
+      { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
+      (meta) => setBackupProgress("Empaquetando ZIP... " + Math.round(meta.percent) + "%")
+    );
+
+    const fileName = "Comprobantes_" + range.desde + "_al_" + range.hasta + ".zip";
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch (error) {}
+    }, 15000);
+
+    if (failed.length) {
+      setBackupProgress("Respaldo incompleto: " + failed.length + " archivo(s) no incluidos.");
+      showToast(
+        "El respaldo se descargó, pero " + failed.length + " imagen(es) fallaron. Revisa errores.txt.",
+        "error",
+        "Respaldo incompleto"
+      );
+    } else {
+      setBackupProgress("Respaldo listo.");
+      showToast("Respaldo descargado correctamente.", "success", "Respaldo listo");
+    }
+  } catch (error) {
+    const message = translateError(error, "No se pudo generar el respaldo");
+    setBackupError(message);
+    setBackupProgress("");
+    showToast(message, "error", "Error en el respaldo");
+  } finally {
+    state.backup.downloading = false;
+    if (btn) btn.disabled = false;
+    if (desdeEl) desdeEl.disabled = false;
+    if (hastaEl) hastaEl.disabled = false;
+  }
+}
+
 
 /* =========================================================
    PEDIDO A PROVEEDOR
@@ -5268,7 +6860,7 @@ function renderLotes(lotes, desde, hasta) {
       ["Imagen", ""],
       ["Referencia", ""],
       ["Nombre", ""],
-      ["Tono / Descripción", ""],
+      ["Tono / DescripciÃ³n", ""],
       ["Cantidad total", "center"],
       ["Precio proveedor", "right"],
       ["Subtotal", "right"]
@@ -5311,8 +6903,8 @@ function renderLotes(lotes, desde, hasta) {
       tr.appendChild(createEl("td", "cell-name", r.nombre));
       tr.appendChild(createEl("td", null, r.tono));
       tr.appendChild(applyStyles(createEl("td", null, r.cantidad_total), { textAlign: "center" }));
-      tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "—" : formatPrecio(pc)), { textAlign: "right" }));
-      tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "—" : formatPrecio(sub)), { textAlign: "right" }));
+      tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "â€”" : formatPrecio(pc)), { textAlign: "right" }));
+      tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "â€”" : formatPrecio(sub)), { textAlign: "right" }));
       tbody.appendChild(tr);
     });
 
@@ -5332,7 +6924,7 @@ function renderLotes(lotes, desde, hasta) {
 }
 
 async function deshacerCorte(id) {
-  if (!confirm("¿Deshacer este corte?")) return;
+  if (!confirm("Â¿Deshacer este corte?")) return;
   try {
     const sb = getSupabase();
     await sb.from("cortes_proveedor").update({ anulado: true }).eq("id_corte", id);
@@ -5387,8 +6979,8 @@ function renderProveedor(list, sinValor) {
     tr.appendChild(createEl("td", "cell-name", r.nombre));
     tr.appendChild(createEl("td", null, r.tono || "-"));
     tr.appendChild(applyStyles(createEl("td", null, r.cantidad_total), { textAlign: "center" }));
-    tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "—" : formatPrecio(pc)), { textAlign: "right" }));
-    tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "—" : formatPrecio(sub)), { textAlign: "right" }));
+    tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "â€”" : formatPrecio(pc)), { textAlign: "right" }));
+    tr.appendChild(applyStyles(createEl("td", null, isNaN(pc) ? "â€”" : formatPrecio(sub)), { textAlign: "right" }));
     body.appendChild(tr);
   });
 
@@ -5483,14 +7075,14 @@ async function descargarExcelProv(key) {
     for (const pn of Object.keys(provs)) {
       const ws = wb.addWorksheet(pn.substring(0,31).replace(/[:\\/?*\[\]]/g,'_')||"Sin proveedor");
       ws.getCell('A1').value = "Nombre y apellido:"; ws.getCell('B1').value = datos.nombre||""; ws.getCell('A1').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B1:F1');
-      ws.getCell('A2').value = "Cédula o Nit:"; ws.getCell('B2').value = datos.cedula||""; ws.getCell('A2').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B2:F2');
-      ws.getCell('A3').value = "Dirección: Barrio:"; ws.getCell('B3').value = datos.dir||""; ws.getCell('A3').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B3:F3');
-      ws.getCell('A4').value = "Ciudad: Complemento de dirección:"; ws.getCell('B4').value = ((datos.ciudad||"")+" "+(datos.comp||"")).trim(); ws.getCell('A4').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B4:F4');
+      ws.getCell('A2').value = "CÃ©dula o Nit:"; ws.getCell('B2').value = datos.cedula||""; ws.getCell('A2').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B2:F2');
+      ws.getCell('A3').value = "DirecciÃ³n: Barrio:"; ws.getCell('B3').value = datos.dir||""; ws.getCell('A3').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B3:F3');
+      ws.getCell('A4').value = "Ciudad: Complemento de direcciÃ³n:"; ws.getCell('B4').value = ((datos.ciudad||"")+" "+(datos.comp||"")).trim(); ws.getCell('A4').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B4:F4');
       ws.getCell('A5').value = "Celular:"; ws.getCell('B5').value = datos.cel||""; ws.getCell('A5').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; ws.mergeCells('B5:F5');
       ws.addRow([]);
       ws.addRow(["Pedido del " + new Date().toLocaleDateString('es-CO',{timeZone:'America/Bogota'})]);
       ws.addRow([]);
-      const hrow = ws.addRow(["IMAGEN","REFERENCIA","CANTIDAD","TONO / DESCRIPCIÓN","PRECIO PROVEEDOR","TOTAL"]);
+      const hrow = ws.addRow(["IMAGEN","REFERENCIA","CANTIDAD","TONO / DESCRIPCIÃ“N","PRECIO PROVEEDOR","TOTAL"]);
       hrow.height = 18;
       for(let i=1;i<=6;i++){ const c=hrow.getCell(i); c.font={bold:true,name:'Calibri',size:11}; c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCEAFB'}}; c.border={top:{style:'thin'},left:{style:'thin'},bottom:{style:'thin'},right:{style:'thin'}};}
       ws.columns = [{width:14},{width:14},{width:12},{width:45},{width:18},{width:16}];
@@ -5533,25 +7125,11 @@ async function descargarExcelProv(key) {
 }
 
 /* =========================================================
-   PEDIDOS - confirmar/liberar pago
+   PEDIDOS - liberar reserva
    ========================================================= */
 
-async function confirmarPagoPedido(idPedido) {
-  if (!confirm("¿Confirmar el pago de este pedido? Esto descontará el stock reservado.")) return;
-  try {
-    const sb = getSupabase();
-    const { error } = await sb.rpc("confirmar_pago_pedido", { p_id_pedido: Number(idPedido) });
-    if (error) throw error;
-    showToast("Pago confirmado. Pedido marcado como pagado.", "success");
-    closeOrderModal();
-    await loadOrders();
-  } catch (error) {
-    showToast(translateError(error, "No se pudo confirmar el pago"), "error", "Error");
-  }
-}
-
 async function liberarReservaPedido(idPedido) {
-  if (!confirm("¿Cancelar este pedido pendiente de pago? Se liberará la reserva de inventario.")) return;
+  if (!confirm("Â¿Cancelar este pedido pendiente de pago? Se liberarÃ¡ la reserva de inventario.")) return;
   try {
     const sb = getSupabase();
     const { error } = await sb.rpc("liberar_reserva_pedido", { p_id_pedido: Number(idPedido) });
@@ -5565,7 +7143,7 @@ async function liberarReservaPedido(idPedido) {
 }
 
 /* =========================================================
-   PEDIDOS - actualizar estado de envío
+   PEDIDOS - actualizar estado de envÃ­o
    ========================================================= */
 
 function lockEnvioSelect(idPedido, disabled) {
@@ -5586,7 +7164,7 @@ async function updateEnvioEstado(idPedido, selectEl) {
 
   selectEl.disabled = true;
 
-  // Actualización optimista: se pinta al instante y se revierte si falla.
+  // ActualizaciÃ³n optimista: se pinta al instante y se revierte si falla.
   if (envio) envio.estado = nuevoEstado;
   else pedido.envios = { direccion: null, estado: nuevoEstado, fecha_envio: null };
   renderOrders();
@@ -5615,7 +7193,7 @@ async function updateEnvioEstado(idPedido, selectEl) {
         if (errorUpsert) throw errorUpsert;
         pedido.envios = nuevo ? [nuevo] : pedido.envios;
         renderOrders();
-        showToast("Envío actualizado a " + estadoEnvioLabel(nuevoEstado) + ".", "success");
+        showToast("EnvÃ­o actualizado a " + estadoEnvioLabel(nuevoEstado) + ".", "success");
         return;
       }
       throw error;
@@ -5623,13 +7201,13 @@ async function updateEnvioEstado(idPedido, selectEl) {
 
     if (data) pedido.envios = [data];
     renderOrders();
-    showToast("Envío actualizado a " + estadoEnvioLabel(nuevoEstado) + ".", "success");
+    showToast("EnvÃ­o actualizado a " + estadoEnvioLabel(nuevoEstado) + ".", "success");
   } catch (error) {
-    // Reversión al estado anterior.
+    // ReversiÃ³n al estado anterior.
     if (envio) envio.estado = anterior;
     else pedido.envios = null;
     renderOrders();
-    showToast(translateError(error, "No se pudo actualizar el envío"), "error", "Error");
+    showToast(translateError(error, "No se pudo actualizar el envÃ­o"), "error", "Error");
   }
 }
 
@@ -5645,6 +7223,14 @@ function debounce(fn, delay) {
 }
 
 function bindEvents() {
+  initBackupDates();
+  const backupDesde = document.getElementById("backupDesde");
+  const backupHasta = document.getElementById("backupHasta");
+  const backupBtn = document.getElementById("backupDownloadBtn");
+  if (backupDesde) backupDesde.addEventListener("change", debounce(refreshBackupSummary, 300));
+  if (backupHasta) backupHasta.addEventListener("change", debounce(refreshBackupSummary, 300));
+  if (backupBtn) backupBtn.addEventListener("click", downloadBackupComprobantes);
+
   document.getElementById("loginForm").addEventListener("submit", handleLogin);
   document.getElementById("logoutBtn").addEventListener("click", handleLogout);
   document.getElementById("reloadBtn").addEventListener("click", loadProducts);
@@ -5700,7 +7286,7 @@ function bindEvents() {
     });
   });
 
-  /* --- pestañas --- */
+  /* --- pestaÃ±as --- */
   document.querySelectorAll(".admin-tab").forEach((tab) => {
     tab.addEventListener("click", () => switchView(tab.getAttribute("data-view")));
   });
@@ -5722,7 +7308,7 @@ function bindEvents() {
     if (x) { descargarExcelProv(x.dataset.excel); }
   });
 
-  /* --- búsqueda de pedidos --- */
+  /* --- bÃºsqueda de pedidos --- */
   document.getElementById("orderSearch").addEventListener(
     "input",
     debounce(function (e) {
@@ -5758,10 +7344,10 @@ function bindEvents() {
   /* --- reintentar carga de pedidos --- */
   document.getElementById("ordRetryBtn").addEventListener("click", loadOrders);
 
-  /* --- reintentar carga de reseñas --- */
+  /* --- reintentar carga de reseÃ±as --- */
   document.getElementById("revRetryBtn").addEventListener("click", loadResenas);
 
-  /* --- filtros de reseñas (chips) --- */
+  /* --- filtros de reseÃ±as (chips) --- */
   document.getElementById("reviewChips").addEventListener("click", (e) => {
     const chip = e.target.closest("[data-review-filter]");
     if (!chip) return;
@@ -5769,7 +7355,7 @@ function bindEvents() {
     renderResenas();
   });
 
-  /* --- modal editar reseña --- */
+  /* --- modal editar reseÃ±a --- */
   document.getElementById("reviewModal").addEventListener("click", (e) => {
     if (e.target.id === "reviewModal") closeReviewModal();
   });
@@ -5783,8 +7369,27 @@ function bindEvents() {
   });
   document.getElementById("orderModalClose").addEventListener("click", closeOrderModal);
   document.getElementById("ordModalCancel").addEventListener("click", closeOrderModal);
+  const orderModalEl = document.getElementById("orderModal");
+  orderModalEl.addEventListener("change", handleOrderModalChange);
+  orderModalEl.addEventListener("input", handleOrderModalInput);
+  orderModalEl.addEventListener("submit", handleOrderModalSubmit);
+  orderModalEl.addEventListener("dragover", handleComprobanteDragOver);
+  orderModalEl.addEventListener("dragleave", handleComprobanteDragLeave);
+  orderModalEl.addEventListener("drop", handleComprobanteDrop);
+  document.addEventListener("paste", handleComprobantePaste);
 
-  /* --- cambio de estado de envío (evento change, no click) --- */
+  /* --- visor de comprobante --- */
+  const comprobanteLightbox = document.getElementById("comprobanteLightbox");
+  if (comprobanteLightbox) {
+    comprobanteLightbox.addEventListener("click", (e) => {
+      if (e.target === comprobanteLightbox) closeComprobanteLightbox();
+    });
+  }
+  document.getElementById("comprobanteLightboxClose").addEventListener("click", closeComprobanteLightbox);
+  document.getElementById("comprobanteLightboxPrev")?.addEventListener("click", () => moveComprobanteLightbox(-1));
+  document.getElementById("comprobanteLightboxNext")?.addEventListener("click", () => moveComprobanteLightbox(1));
+
+  /* --- cambio de estado de envÃ­o (evento change, no click) --- */
   document.addEventListener("change", (e) => {
     const select = e.target.closest("select.envio-select");
     if (!select) return;
@@ -5792,11 +7397,25 @@ function bindEvents() {
   });
 
   document.addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("button[data-order-tab]");
+    if (tabBtn) {
+      showOrderTab(tabBtn.getAttribute("data-order-tab"));
+      return;
+    }
+
+    const compBtn = e.target.closest("[data-comp-action]");
+    if (compBtn) {
+      if (e.target.id !== "compImagenInput") handleComprobanteAction(compBtn);
+      return;
+    }
+
     const pagoBtn = e.target.closest("button[data-pago-action]");
     if (pagoBtn) {
       const action = pagoBtn.getAttribute("data-pago-action");
       const id = pagoBtn.getAttribute("data-id");
-      if (action === "confirmar" && id) confirmarPagoPedido(id);
+      if (action === "confirmar" && id) {
+        showOrderTab("comprobante", { method: pagoBtn.getAttribute("data-metodo") || null });
+      }
       if (action === "liberar" && id) liberarReservaPedido(id);
       return;
     }
@@ -5808,6 +7427,8 @@ function bindEvents() {
 
     if (action === "detail") {
       openOrderDetail(id);
+    } else if (action === "cobro") {
+      openOrderDetail(id, { openComprobante: true });
     } else if (action === "resena-publicar") {
       setResenaEstado(id, true);
     } else if (action === "resena-ocultar") {
@@ -5818,6 +7439,19 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    const lightbox = document.getElementById("comprobanteLightbox");
+    if (lightbox && lightbox.classList.contains("active")) {
+      if (e.key === "Escape") {
+        closeComprobanteLightbox();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        moveComprobanteLightbox(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        moveComprobanteLightbox(1);
+      }
+      return;
+    }
     if (e.key !== "Escape") return;
     if (document.getElementById("orderModal").classList.contains("active")) {
       closeOrderModal();

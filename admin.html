@@ -164,6 +164,28 @@
 
     <!-- ========== VISTA PEDIDOS ========== -->
     <section id="viewPedidos" role="tabpanel" aria-labelledby="tabPedidos" style="display:none;">
+      <div class="backup-box" id="backupComprobantesBox">
+        <div class="backup-box-head">
+          <div>
+            <h2 class="backup-title">Respaldo de comprobantes</h2>
+            <p class="backup-help">Guarda el zip fuera de este computador (OneDrive, USB o correo). Los respaldos de la base de datos no incluyen los archivos.</p>
+          </div>
+        </div>
+        <div class="backup-controls">
+          <div class="form-group">
+            <label for="backupDesde">Desde</label>
+            <input type="date" id="backupDesde">
+          </div>
+          <div class="form-group">
+            <label for="backupHasta">Hasta</label>
+            <input type="date" id="backupHasta">
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="backupDownloadBtn">Descargar comprobantes (.zip)</button>
+        </div>
+        <div class="backup-summary" id="backupSummary" aria-live="polite">Selecciona un rango para ver el resumen.</div>
+        <div class="backup-progress" id="backupProgress" aria-live="polite"></div>
+        <div class="backup-error" id="backupError" role="alert"></div>
+      </div>
 
       <div class="realtime-bar" id="realtimeBar">
         <span class="rt-dot" id="rtDot"></span>
@@ -554,16 +576,40 @@
       <h2 id="ordModalTitle">Detalle del pedido</h2>
       <p id="ordModalSubtitle"></p>
 
+      <div class="order-modal-tabs" id="orderModalTabs" role="tablist" aria-label="Detalle del pedido">
+        <button class="order-modal-tab active" id="ordTabDetalle" data-order-tab="detalle" role="tab" aria-selected="true" aria-controls="ordPanelDetalle" type="button">
+          Detalle
+        </button>
+        <button class="order-modal-tab" id="ordTabComprobante" data-order-tab="comprobante" role="tab" aria-selected="false" aria-controls="ordPanelComprobante" type="button">
+          Comprobante de pago
+        </button>
+      </div>
+
       <div class="modal-error" id="ordModalError" role="alert"></div>
 
-      <div id="ordModalBody">
-        <div class="ord-loading"><span class="spinner"></span> Cargando productos del pedido...</div>
+      <div class="order-tab-panel" id="ordPanelDetalle" role="tabpanel" aria-labelledby="ordTabDetalle">
+        <div id="ordModalBody">
+          <div class="ord-loading"><span class="spinner"></span> Cargando productos del pedido...</div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="ordModalCancel">Cerrar</button>
+        </div>
       </div>
 
-      <div class="modal-actions">
-        <button type="button" class="btn btn-secondary" id="ordModalCancel">Cerrar</button>
+      <div class="order-tab-panel" id="ordPanelComprobante" role="tabpanel" aria-labelledby="ordTabComprobante" style="display:none;">
+        <div id="ordComprobanteBody"></div>
       </div>
     </div>
+  </div>
+
+  <!-- ====== VISOR COMPROBANTE ====== -->
+  <div class="lightbox-overlay" id="comprobanteLightbox">
+    <button class="lightbox-close" id="comprobanteLightboxClose" type="button" aria-label="Cerrar" style="color:#fff;">&#10005;</button>
+    <button class="comp-lightbox-nav comp-lightbox-prev" id="comprobanteLightboxPrev" type="button" aria-label="Imagen anterior">&#8249;</button>
+    <img id="comprobanteLightboxImg" alt="Comprobante de pago">
+    <button class="comp-lightbox-nav comp-lightbox-next" id="comprobanteLightboxNext" type="button" aria-label="Imagen siguiente">&#8250;</button>
+    <div class="comp-lightbox-counter" id="comprobanteLightboxCounter"></div>
   </div>
 
   <!-- ====== MODAL EDITAR RESEÑA ====== -->
@@ -683,6 +729,7 @@
   <!-- ====== SCRIPTS ====== -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="js/supabaseClient.js"></script>
   <script src="js/admin.js"></script>
 </body>

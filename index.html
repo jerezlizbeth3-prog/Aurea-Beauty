@@ -526,10 +526,22 @@
     </div>
   </div>
 
-  <!-- ====== LIGHTBOX ====== -->
-  <div id="lightbox" class="lightbox-overlay" onclick="closeLightbox()">
-    <button class="lightbox-close" onclick="closeLightbox()">✕</button>
+  <!-- ====== VENTANA DE IMAGEN (una sola) ====== -->
+  <div id="lightbox" class="lightbox-overlay" role="dialog" aria-modal="true" aria-label="Imagen del producto" aria-hidden="true" onclick="if (event.target === this) closeLightbox()">
+    <button class="lightbox-close" id="lightboxClose" type="button" onclick="closeLightbox()" aria-label="Cerrar imagen">✕</button>
     <img id="lightboxImg" src="" alt="" onclick="event.stopPropagation()">
+  </div>
+
+  <!-- ====== VENTANA DE INFORMACIÓN (una sola) ====== -->
+  <div id="infoModal" class="modal-overlay info-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="infoModalTitle" aria-hidden="true" onclick="if (event.target === this) closeInfoModal()">
+    <div class="info-modal-box" role="document">
+      <button type="button" class="info-modal-close" id="infoModalClose" onclick="closeInfoModal()" aria-label="Cerrar">✕</button>
+      <div class="info-modal-scroll">
+        <h2 id="infoModalTitle" class="info-modal-title"></h2>
+        <div id="infoModalRef" class="info-modal-ref"></div>
+        <div id="infoModalDesc" class="info-modal-desc descripcion"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ====== CONTACTO FLOTANTE ====== -->
