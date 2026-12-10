@@ -8,6 +8,26 @@ let cartRestoring = false;
 let cartLoadToken = 0;
 
 function initCart() {
+  document.getElementById('addRowBtn')?.addEventListener('click', addRow);
+
+  document.addEventListener('change', (e) => {
+    const control = e.target.closest('[data-cart-change]');
+    if (!control) return;
+    const index = Number(control.dataset.index);
+    if (!Number.isInteger(index)) return;
+    if (control.dataset.cartChange === 'ref') handleRefChange(index, control.value);
+    else if (control.dataset.cartChange === 'tone') handleToneChange(index, control.value);
+    else if (control.dataset.cartChange === 'qty') handleQtyChange(index, control.value);
+  });
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cart-click="remove"]');
+    if (!btn) return;
+    const index = Number(btn.dataset.index);
+    if (!Number.isInteger(index)) return;
+    removeRow(index);
+  });
+
   addRow();
   updateFormValidity();
   cargarCarroGuardado();
@@ -411,7 +431,7 @@ function renderTable() {
     tr.innerHTML = `
       <td>${i + 1}</td>
       <td>
-        <select onchange="handleRefChange(${i}, this.value)" aria-label="Referencia">
+        <select data-cart-change="ref" data-index="${i}" aria-label="Referencia">
           <option value="">Seleccionar...</option>
           ${productOptions}
         </select>
@@ -419,18 +439,18 @@ function renderTable() {
       <td>${item.name || '-'}</td>
       <td>
         ${item.ref && products.find(p => p.reference === item.ref && p.tones.length > 0)
-          ? `<select onchange="handleToneChange(${i}, this.value)" aria-label="Tono">${toneOptions}</select>`
+          ? `<select data-cart-change="tone" data-index="${i}" aria-label="Tono">${toneOptions}</select>`
           : '<span>-</span>'}
       </td>
       <td>
         <input type="number" min="1" value="${item.qty}"
-          onchange="handleQtyChange(${i}, this.value)"
+          data-cart-change="qty" data-index="${i}"
           aria-label="Cantidad">
       </td>
       <td class="subtotal-cell">$${unitPrice.toLocaleString('es-CO')}</td>
       <td class="subtotal-cell">$${subtotal.toLocaleString('es-CO')}</td>
       <td>
-        <button class="delete-btn" onclick="removeRow(${i})" aria-label="Eliminar fila">&times;</button>
+        <button class="delete-btn" data-cart-click="remove" data-index="${i}" aria-label="Eliminar fila">&times;</button>
       </td>
     `;
     tbody.appendChild(tr);
@@ -459,17 +479,17 @@ function renderMobileCards() {
     card.className = 'order-mobile-card';
 
     const toneHtml = prod && prod.tones.length > 0
-      ? `<select onchange="handleToneChange(${i}, this.value)" aria-label="Tono">
+      ? `<select data-cart-change="tone" data-index="${i}" aria-label="Tono">
           ${!item.tone ? '<option value="">Seleccionar tono</option>' : ''}
           ${prod.tones.map(t => `<option value="${t}" ${item.tone === t ? 'selected' : ''}>${t}</option>`).join('')}
          </select>`
       : '<span>N/A</span>';
 
     card.innerHTML = `
-      <button class="delete-btn" onclick="removeRow(${i})" aria-label="Eliminar fila">&times;</button>
+      <button class="delete-btn" data-cart-click="remove" data-index="${i}" aria-label="Eliminar fila">&times;</button>
       <div class="row">
         <label>Producto</label>
-        <select onchange="handleRefChange(${i}, this.value)" aria-label="Producto">
+        <select data-cart-change="ref" data-index="${i}" aria-label="Producto">
           <option value="">Seleccionar...</option>
           ${products.map(p =>
             `<option value="${p.reference}" ${item.ref === p.reference ? 'selected' : ''}>${p.reference} - ${p.name}</option>`
@@ -482,7 +502,7 @@ function renderMobileCards() {
       </div>
       <div class="row">
         <label>Cantidad</label>
-        <input type="number" min="1" value="${item.qty}" onchange="handleQtyChange(${i}, this.value)" aria-label="Cantidad">
+        <input type="number" min="1" value="${item.qty}" data-cart-change="qty" data-index="${i}" aria-label="Cantidad">
       </div>
       <div class="row">
         <label>Precio</label>

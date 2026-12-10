@@ -3079,14 +3079,14 @@ function decodeProductImage(file) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const image = new Image();
-    image.onload = () => {
+    image.addEventListener("load", () => {
       URL.revokeObjectURL(url);
       resolve(image);
-    };
-    image.onerror = () => {
+    });
+    image.addEventListener("error", () => {
       URL.revokeObjectURL(url);
       reject(new Error("No se pudo leer la imagen " + file.name + "."));
-    };
+    });
     image.src = url;
   });
 }
@@ -5963,7 +5963,7 @@ function compressComprobanteImage(file) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
+    img.addEventListener("load", () => {
       URL.revokeObjectURL(url);
       const width = img.naturalWidth || img.width;
       const height = img.naturalHeight || img.height;
@@ -5989,11 +5989,11 @@ function compressComprobanteImage(file) {
         "image/webp",
         COMPROBANTE_QUALITY
       );
-    };
-    img.onerror = () => {
+    });
+    img.addEventListener("error", () => {
       URL.revokeObjectURL(url);
       reject(new Error("No se pudo leer la imagen."));
-    };
+    });
     img.src = url;
   });
 }
@@ -7049,13 +7049,13 @@ async function descargarExcelProv(key) {
           const img = new Image();
           img.crossOrigin = "anonymous";
           const reader = new FileReader();
-          reader.onload = function(){
+          reader.addEventListener("load", function(){
             const canvas = document.createElement("canvas");
             canvas.width=80; canvas.height=80;
             const ctx = canvas.getContext("2d");
-            img.onload = function(){ ctx.drawImage(img,0,0,80,80); resolve(canvas.toDataURL("image/png")); };
+            img.addEventListener("load", function(){ ctx.drawImage(img,0,0,80,80); resolve(canvas.toDataURL("image/png")); });
             img.src = reader.result;
-          };
+          });
           reader.readAsDataURL(blob);
         });
       } catch(e){ return null; }
@@ -7362,6 +7362,20 @@ function bindEvents() {
   document.getElementById("revModalClose").addEventListener("click", closeReviewModal);
   document.getElementById("revModalCancel").addEventListener("click", closeReviewModal);
   document.getElementById("reviewFormAdmin").addEventListener("submit", handleReviewEditSubmit);
+
+  const productModal = document.getElementById("productModal");
+  productModal?.addEventListener("click", (e) => {
+    if (e.target === productModal) closeProductModal();
+  });
+  document.getElementById("productModalClose")?.addEventListener("click", closeProductModal);
+  document.getElementById("productModalCancel")?.addEventListener("click", closeProductModal);
+
+  const videoModal = document.getElementById("videoModal");
+  videoModal?.addEventListener("click", (e) => {
+    if (e.target === videoModal) closeVideoModal();
+  });
+  document.getElementById("videoModalClose")?.addEventListener("click", closeVideoModal);
+  document.getElementById("videoModalCancel")?.addEventListener("click", closeVideoModal);
 
   /* --- modal detalle --- */
   document.getElementById("orderModal").addEventListener("click", (e) => {

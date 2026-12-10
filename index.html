@@ -100,7 +100,7 @@
           <div class="search-bar">
             <span class="search-icon">🔍</span>
             <input type="text" id="searchInput" placeholder="Buscar producto o referencia...">
-            <button class="search-clear" id="searchClear" onclick="clearSearch()">✕</button>
+            <button class="search-clear" id="searchClear">✕</button>
           </div>
         </div>
         <div class="category-tabs-wrapper">
@@ -221,11 +221,11 @@
       <div id="userDataBar" class="user-data-bar">
         <div id="userWelcome" class="user-welcome" style="display:none;">
           <span id="userGreeting">👋 Hola, María</span>
-          <button class="btn-edit-user" onclick="enableEditUser()">✏️ Editar datos</button>
+          <button class="btn-edit-user" id="editUserBtn">✏️ Editar datos</button>
         </div>
         <div id="userRegisterNote" class="user-register-note" style="display:none;">
           <span>✨ Tus datos se guardarán automáticamente para la próxima vez</span>
-          <button class="btn-save-user" onclick="saveUserFromForm()">💾 Guardar mis datos</button>
+          <button class="btn-save-user" id="saveUserBtn">💾 Guardar mis datos</button>
         </div>
       </div>
 
@@ -270,14 +270,14 @@
             </div>
             <div class="form-group">
               <label for="clientDeliveryMethod">Método de entrega *</label>
-              <select id="clientDeliveryMethod" required onchange="handleDeliveryMethodChange(this.value)">
+              <select id="clientDeliveryMethod" required>
                 <option value="domicilio">Domicilio</option>
                 <option value="recoge">Recoger en tienda</option>
               </select>
             </div>
               <div class="form-group">
                 <label for="clientPaymentMethod">Método de pago</label>
-                <select id="clientPaymentMethod" required onchange="handlePaymentMethodChange(this.value)">
+                <select id="clientPaymentMethod" required>
                   <option value="">Selecciona un método</option>
                   <option value="Transferencia Bancolombia">Transferencia Bancolombia</option>
                   <option value="Efectivo contra entrega">Efectivo contra entrega</option>
@@ -332,7 +332,7 @@
           <div id="orderMobileCards" class="order-mobile-cards"></div>
 
           <div class="form-actions">
-            <button type="button" class="btn-add-row" onclick="addRow()">+ Agregar producto</button>
+            <button type="button" class="btn-add-row" id="addRowBtn">+ Agregar producto</button>
             <button type="button" class="btn-add-row btn-add-cart-form" id="btnVerCarroForm" aria-label="Agregar al carro">
               <span aria-hidden="true">🛒</span>
               <span id="btnVerCarroFormTxt">Agregar al carro</span>
@@ -478,12 +478,12 @@
   </footer>
 
   <!-- ====== RESEÑAS MODAL ====== -->
-  <div id="reviewsModal" class="modal-overlay" onclick="closeReviewsModal()">
-    <div class="modal-box reviews-box" onclick="event.stopPropagation()">
-      <button class="lightbox-close" onclick="closeReviewsModal()">✕</button>
+  <div id="reviewsModal" class="modal-overlay">
+    <div class="modal-box reviews-box">
+      <button class="lightbox-close" id="reviewsModalClose">✕</button>
       <h2>⭐ Reseñas y recomendaciones</h2>
       <p class="reviews-subtitle">Opiniones reales de nuestras clientas</p>
-      <button type="button" class="btn-write-review" onclick="openReviewForm()">
+      <button type="button" class="btn-write-review" id="openReviewFormBtn">
         ✍️ Escribir una reseña
       </button>
       <div class="reviews-list" id="reviewsList"></div>
@@ -494,12 +494,12 @@
   </div>
 
   <!-- ====== NUEVA RESEÑA MODAL ====== -->
-  <div id="reviewFormModal" class="modal-overlay" onclick="closeReviewForm()">
-    <div class="modal-box reviews-box" onclick="event.stopPropagation()">
-      <button class="lightbox-close" onclick="closeReviewForm()">✕</button>
-      <h2>✍️ Cuéntanos tu experiencia</h2>
+  <div id="reviewFormModal" class="modal-overlay">
+    <div class="modal-box reviews-box">
+      <button class="lightbox-close" id="reviewFormClose">✕</button>
+      <h2>📝 Cuéntanos tu experiencia</h2>
       <p class="reviews-subtitle">Tu reseña será publicada tras ser revisada</p>
-      <form id="reviewForm" onsubmit="submitReview(event)">
+      <form id="reviewForm">
         <div class="form-group">
           <label for="reviewName">Tu nombre *</label>
           <input type="text" id="reviewName" required maxlength="60" placeholder="Ej: Laura M.">
@@ -527,15 +527,15 @@
   </div>
 
   <!-- ====== VENTANA DE IMAGEN (una sola) ====== -->
-  <div id="lightbox" class="lightbox-overlay" role="dialog" aria-modal="true" aria-label="Imagen del producto" aria-hidden="true" onclick="if (event.target === this) closeLightbox()">
-    <button class="lightbox-close" id="lightboxClose" type="button" onclick="closeLightbox()" aria-label="Cerrar imagen">✕</button>
-    <img id="lightboxImg" src="" alt="" onclick="event.stopPropagation()">
+  <div id="lightbox" class="lightbox-overlay" role="dialog" aria-modal="true" aria-label="Imagen del producto" aria-hidden="true">
+    <button class="lightbox-close" id="lightboxClose" type="button" aria-label="Cerrar imagen">✕</button>
+    <img id="lightboxImg" src="" alt="">
   </div>
 
   <!-- ====== VENTANA DE INFORMACIÓN (una sola) ====== -->
-  <div id="infoModal" class="modal-overlay info-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="infoModalTitle" aria-hidden="true" onclick="if (event.target === this) closeInfoModal()">
+  <div id="infoModal" class="modal-overlay info-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="infoModalTitle" aria-hidden="true">
     <div class="info-modal-box" role="document">
-      <button type="button" class="info-modal-close" id="infoModalClose" onclick="closeInfoModal()" aria-label="Cerrar">✕</button>
+      <button type="button" class="info-modal-close" id="infoModalClose" aria-label="Cerrar">✕</button>
       <div class="info-modal-scroll">
         <h2 id="infoModalTitle" class="info-modal-title"></h2>
         <div id="infoModalRef" class="info-modal-ref"></div>
@@ -557,7 +557,7 @@
           <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 100 12.324 6.162 6.162 0 000-12.324zM12 16a4 4 0 110-8 4 4 0 010 8zm6.406-11.845a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z"/>
         </svg>
       </a>
-      <button class="contact-fab-btn fab-reviews" type="button" onclick="openReviewsModal()" aria-label="Reseñas" title="Reseñas" data-label="Reseñas">
+      <button class="contact-fab-btn fab-reviews" id="fabReviewsBtn" type="button" aria-label="Reseñas" title="Reseñas" data-label="Reseñas">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
           <path d="M12 2.5l2.95 5.98 6.6.96-4.78 4.66 1.13 6.58L12 17.57l-5.9 3.11 1.13-6.58L2.45 9.44l6.6-.96L12 2.5z"/>
         </svg>

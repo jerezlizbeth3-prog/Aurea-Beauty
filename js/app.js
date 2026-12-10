@@ -34,6 +34,45 @@ function initStickyCatalogBar() {
   window.addEventListener('load', actualizarAltosBarraCatalogo);
 }
 
+function initCspEventBindings() {
+  document.getElementById('searchClear')?.addEventListener('click', clearSearch);
+  document.getElementById('editUserBtn')?.addEventListener('click', enableEditUser);
+  document.getElementById('saveUserBtn')?.addEventListener('click', saveUserFromForm);
+  document.getElementById('clientDeliveryMethod')?.addEventListener('change', (e) => handleDeliveryMethodChange(e.target.value));
+  document.getElementById('clientPaymentMethod')?.addEventListener('change', (e) => handlePaymentMethodChange(e.target.value));
+
+  const reviewsModal = document.getElementById('reviewsModal');
+  reviewsModal?.addEventListener('click', (e) => {
+    if (e.target === reviewsModal) closeReviewsModal();
+  });
+  document.getElementById('reviewsModalClose')?.addEventListener('click', closeReviewsModal);
+  document.getElementById('openReviewFormBtn')?.addEventListener('click', openReviewForm);
+  document.getElementById('fabReviewsBtn')?.addEventListener('click', openReviewsModal);
+
+  const reviewFormModal = document.getElementById('reviewFormModal');
+  reviewFormModal?.addEventListener('click', (e) => {
+    if (e.target === reviewFormModal) closeReviewForm();
+  });
+  document.getElementById('reviewFormClose')?.addEventListener('click', closeReviewForm);
+  document.getElementById('reviewForm')?.addEventListener('submit', submitReview);
+
+  const lightbox = document.getElementById('lightbox');
+  lightbox?.addEventListener('click', (e) => {
+    if (e.target === lightbox) closeLightbox();
+  });
+  document.getElementById('lightboxClose')?.addEventListener('click', closeLightbox);
+
+  const infoModal = document.getElementById('infoModal');
+  infoModal?.addEventListener('click', (e) => {
+    if (e.target === infoModal) closeInfoModal();
+  });
+  document.getElementById('infoModalClose')?.addEventListener('click', closeInfoModal);
+
+  ['carroCheckout', 'carroCheckoutSticky'].forEach(id => {
+    document.getElementById(id)?.addEventListener('click', goToCartCheckout);
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initNavbar();
   initStickyCatalogBar();
@@ -50,6 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initReviews();
   initVideos();
   initContactFab();
+  initCspEventBindings();
   aplicarFiltroCategoriasPublico();
 });
 
@@ -1506,7 +1546,7 @@ function setVideoOrientation(frame, width, height) {
 function detectPosterOrientation(url, frame) {
   if (!url) return;
   const probe = new Image();
-  probe.onload = () => setVideoOrientation(frame, probe.naturalWidth, probe.naturalHeight);
+  probe.addEventListener('load', () => setVideoOrientation(frame, probe.naturalWidth, probe.naturalHeight));
   probe.src = url;
 }
 
@@ -1949,7 +1989,7 @@ function renderCartView() {
     btn.className = 'carro-btn carro-btn-secondary';
     btn.type = 'button';
     btn.textContent = 'Ver catálogo';
-    btn.onclick = goToCartCatalog;
+    btn.addEventListener('click', goToCartCatalog);
     empty.appendChild(ico);
     empty.appendChild(msg);
     empty.appendChild(btn);
@@ -2168,7 +2208,6 @@ function updateCartSummaryDisplay(grandTotal, oldTotal, totalQty, hasItems) {
     if (!btn) return;
     btn.disabled = !hasItems;
     btn.textContent = 'Finalizar compra';
-    btn.onclick = hasItems ? goToCartCheckout : null;
   });
 
   const note = document.getElementById('carroSumNote');

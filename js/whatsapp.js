@@ -1,5 +1,6 @@
 const WHATSAPP_NUMBER = "573170518355";
 let orderSubmitting = false;
+let fallbackHandler = null;
 
 function getOrderFormValues() {
   return {
@@ -205,10 +206,12 @@ async function submitOrder() {
       }
       if (fallbackBtn) {
         fallbackBtn.style.display = '';
-        fallbackBtn.onclick = () => {
+        if (fallbackHandler) fallbackBtn.removeEventListener('click', fallbackHandler);
+        fallbackHandler = () => {
           const message = buildWhatsAppMessage(client, validItems, '', null, true);
           window.open(whatsappUrl(message), '_blank');
         };
+        fallbackBtn.addEventListener('click', fallbackHandler);
       }
     }
   } finally {

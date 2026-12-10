@@ -491,9 +491,9 @@
   </div>
 
   <!-- ====== MODAL PRODUCTO ====== -->
-  <div class="modal-overlay admin-modal" id="productModal" onclick="closeProductModal()">
-    <div class="modal-box" onclick="event.stopPropagation()">
-      <button class="lightbox-close" onclick="closeProductModal()" type="button" aria-label="Cerrar">✕</button>
+  <div class="modal-overlay admin-modal" id="productModal">
+    <div class="modal-box">
+      <button class="lightbox-close" id="productModalClose" type="button" aria-label="Cerrar">✕</button>
       <h2 id="modalTitle">Nuevo producto</h2>
       <p id="modalSubtitle">Completa los datos. El stock se guarda en la tabla de inventario.</p>
 
@@ -562,7 +562,7 @@
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" onclick="closeProductModal()">Cancelar</button>
+          <button type="button" class="btn btn-secondary" id="productModalCancel">Cancelar</button>
           <button type="submit" class="btn btn-primary" id="productSubmitBtn">Guardar producto</button>
         </div>
       </form>
@@ -614,7 +614,7 @@
 
   <!-- ====== MODAL EDITAR RESEÑA ====== -->
   <div class="modal-overlay admin-modal" id="reviewModal">
-    <div class="modal-box" onclick="event.stopPropagation()">
+    <div class="modal-box">
       <button class="lightbox-close" id="revModalClose" type="button" aria-label="Cerrar">✕</button>
       <h2 id="revModalTitle">Editar reseña</h2>
       <p>Cambia el nombre, la calificación o el comentario. El estado de publicación no cambia.</p>
@@ -654,7 +654,7 @@
 
   <!-- ====== MODAL DATOS PEDIDO PROVEEDOR ====== -->
   <div class="modal-overlay admin-modal" id="provDatosModal">
-    <div class="modal-box" onclick="event.stopPropagation()">
+    <div class="modal-box">
       <button class="lightbox-close" id="provDatosClose" type="button" aria-label="Cerrar">✕</button>
       <h2>Datos del pedido</h2>
       <form id="provDatosForm" novalidate>
@@ -675,9 +675,9 @@
   </div>
 
   <!-- ====== MODAL VIDEO ====== -->
-  <div class="modal-overlay admin-modal" id="videoModal" onclick="closeVideoModal()">
-    <div class="modal-box" onclick="event.stopPropagation()">
-      <button class="lightbox-close" onclick="closeVideoModal()" type="button" aria-label="Cerrar">✕</button>
+  <div class="modal-overlay admin-modal" id="videoModal">
+    <div class="modal-box">
+      <button class="lightbox-close" id="videoModalClose" type="button" aria-label="Cerrar">✕</button>
       <h2 id="vidModalTitle">Agregar video</h2>
       <p>La opción principal es subir un MP4 al bucket "Videos_cat". Los enlaces de YouTube o Vimeo quedan como opción secundaria.</p>
 
@@ -719,7 +719,7 @@
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" onclick="closeVideoModal()">Cancelar</button>
+          <button type="button" class="btn btn-secondary" id="videoModalCancel">Cancelar</button>
           <button type="submit" class="btn btn-primary" id="vidSubmitBtn">Guardar video</button>
         </div>
       </form>
